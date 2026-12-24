@@ -188,6 +188,10 @@ func (h *KnowledgeHandler) validateKnowledgeBaseWriteAccessWithKBID(
 // resolveKnowledgeAndValidateKBAccess resolves a document and checks its parent
 // KB using the same policy as KB routes. The persisted document supplies the KB
 // and owner reference, so unguarded callers do not need an additional KB lookup.
+// Folder-scoped share grants additionally require the document's stored
+// folder_path to fall inside a granted subtree: a KB-boundary grant alone does
+// not authorize reading sibling folders. Denials use the same 404 shape as a
+// missing document so grant outsiders cannot probe IDs for existence.
 func (h *KnowledgeHandler) resolveKnowledgeAndValidateKBAccess(
 	c *gin.Context,
 	knowledgeID string,
@@ -209,7 +213,11 @@ func (h *KnowledgeHandler) resolveKnowledgeAndValidateKBAccess(
 		if grant.EffectiveTenantID != knowledge.TenantID {
 			return nil, ctx, errors.NewForbiddenError("Permission denied to access this knowledge")
 		}
-		return knowledge, grant.Context(ctx), nil
+		scopedCtx := grant.Context(ctx)
+		if !access.RequireKBFolderPermission(scopedCtx, knowledge.KnowledgeBaseID, knowledge.FolderPath, requiredPermission) {
+			return nil, ctx, errors.NewNotFoundError("Knowledge not found")
+		}
+		return knowledge, scopedCtx, nil
 	}
 	kb := &types.KnowledgeBase{ID: knowledge.KnowledgeBaseID, TenantID: knowledge.TenantID}
 	grant, err := access.ResolveKB(ctx, request, kb, requiredPermission, h.kbShareService, h.agentShareService)
@@ -219,7 +227,11 @@ func (h *KnowledgeHandler) resolveKnowledgeAndValidateKBAccess(
 	if err != nil {
 		return nil, ctx, kbAccessHTTPError(err)
 	}
-	return knowledge, grant.Context(ctx), nil
+	scopedCtx := grant.Context(ctx)
+	if !access.RequireKBFolderPermission(scopedCtx, knowledge.KnowledgeBaseID, knowledge.FolderPath, requiredPermission) {
+		return nil, ctx, errors.NewNotFoundError("Knowledge not found")
+	}
+	return knowledge, scopedCtx, nil
 }
 
 // handleDuplicateKnowledgeError handles cases where duplicate knowledge is detected
@@ -416,6 +428,19 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 		logger.Infof(ctx, "Using custom filename: %s (original: %s)", customFileName, displayFileName)
 	}
 
+	// Folder-scoped share grants: the upload's target directory — derived
+	// from the relative fileName exactly as the service will derive it — must
+	// sit inside a granted subtree at Editor+ role. This keeps shared-space
+	// uploads inside the granted folders while the knowledge row below is
+	// still created under the source tenant and knowledge base.
+	uploadFolder, _ := types.SplitKnowledgeRelativePath(customFileName)
+	if !access.RequireKBFolderPermission(ctx, kbID, uploadFolder, types.OrgRoleEditor) {
+		logger.Warnf(ctx, "Upload denied outside granted folder scope, kb_id=%s folder=%s",
+			secutils.SanitizeForLog(kbID), secutils.SanitizeForLog(uploadFolder))
+		c.Error(errors.NewForbiddenError("No permission to write to this folder"))
+		return
+	}
+
 	logger.Infof(ctx, "File upload successful, filename: %s, size: %.2f KB", displayFileName, float64(file.Size)/1024)
 	logger.Infof(ctx, "Creating knowledge, knowledge base ID: %s, filename: %s", kbID, displayFileName)
 
@@ -556,6 +581,13 @@ func (h *KnowledgeHandler) CreateKnowledgeFromURL(c *gin.Context) {
 		return
 	}
 
+	// Folder-scoped share grants: URL imports land in the knowledge base
+	// root, so they require write access to the root folder.
+	if !access.RequireKBFolderPermission(ctx, kbID, "", types.OrgRoleEditor) {
+		c.Error(errors.NewForbiddenError("No permission to write to this folder"))
+		return
+	}
+
 	// Parse URL from request body
 	var req CreateKnowledgeFromURLRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -643,6 +675,13 @@ func (h *KnowledgeHandler) CreateManualKnowledge(c *gin.Context) {
 	// Check write permission
 	if permission != types.OrgRoleAdmin && permission != types.OrgRoleEditor {
 		c.Error(errors.NewForbiddenError("No permission to create knowledge"))
+		return
+	}
+
+	// Folder-scoped share grants: manual entries land in the knowledge base
+	// root, so they require write access to the root folder.
+	if !access.RequireKBFolderPermission(ctx, kbID, "", types.OrgRoleEditor) {
+		c.Error(errors.NewForbiddenError("No permission to write to this folder"))
 		return
 	}
 
@@ -1193,6 +1232,12 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 			filter.FolderScope = types.FolderScopeSubtree
 		}
 	}
+	// Folder-scoped share grants clip the listing to the granted subtrees at
+	// SQL level; unrestricted grants (owner, whole-KB share, shared agent)
+	// return nil scopes and leave the filter untouched.
+	if scopes := access.FolderScopePaths(ctx, kbID); len(scopes) > 0 {
+		filter.GrantedFolderScopes = scopes
+	}
 
 	logger.Infof(
 		ctx,
@@ -1620,6 +1665,10 @@ func (h *KnowledgeHandler) ListKnowledgeFolders(c *gin.Context) {
 		c.Error(errors.NewInternalServerError(err.Error()))
 		return
 	}
+	// Folder-scoped share grants see only their granted subtrees. Pruning
+	// happens server-side: unauthorized folders are hidden entirely (not
+	// greyed out) and counts never aggregate unauthorized content.
+	tree = types.PruneKnowledgeFolderTree(tree, access.FolderScopePaths(ctx, kbID))
 
 	logger.Infof(ctx, "Knowledge folder tree retrieved, kb_id=%s folders=%d",
 		secutils.SanitizeForLog(kbID), len(tree.Folders))
@@ -1683,9 +1732,26 @@ func (h *KnowledgeHandler) MoveKnowledgeToFolder(c *gin.Context) {
 
 	// Guard against cross-KB moves: the service layer scopes by tenant, so the
 	// handler must confirm every entry belongs to the requested knowledge base.
-	if err := h.requireKnowledgeInKB(ctx, effectiveTenantID, kbID, ids); err != nil {
+	knowledgeRows, err := h.requireKnowledgeInKB(ctx, effectiveTenantID, kbID, ids)
+	if err != nil {
 		c.Error(err)
 		return
+	}
+
+	// Folder-scoped share grants: a move crosses two directories, so both the
+	// source folder of every document and the target folder must be covered.
+	// Checking only the target would let callers pull foreign documents into
+	// the grant; checking only the source would let them push granted
+	// documents out of it.
+	targetFolder := types.NormalizeKnowledgeFolderPath(req.FolderPath)
+	for _, k := range knowledgeRows {
+		if !access.RequireKBFolderMove(ctx, kbID, k.FolderPath, targetFolder, types.OrgRoleEditor) {
+			logger.Warnf(ctx, "Folder move denied outside granted scope, kb_id=%s knowledge_id=%s from=%s to=%s",
+				secutils.SanitizeForLog(kbID), secutils.SanitizeForLog(k.ID),
+				secutils.SanitizeForLog(k.FolderPath), secutils.SanitizeForLog(targetFolder))
+			c.Error(errors.NewForbiddenError("No permission to move knowledge between these folders"))
+			return
+		}
 	}
 
 	affected, err := h.kgService.MoveKnowledgeToFolder(ctx, kbID, ids, req.FolderPath)
@@ -1757,6 +1823,18 @@ func (h *KnowledgeHandler) RenameKnowledgeFolder(c *gin.Context) {
 	}
 	ctx = types.WithExecutionTenant(c.Request.Context(), effectiveTenantID)
 
+	// Folder-scoped share grants: renaming/moving a folder relocates its
+	// whole subtree, so both endpoints must sit inside granted scope at
+	// Editor+ role — including the target's ancestors.
+	if !access.RequireKBFolderMove(ctx, kbID,
+		types.NormalizeKnowledgeFolderPath(req.From),
+		types.NormalizeKnowledgeFolderPath(req.To), types.OrgRoleEditor) {
+		logger.Warnf(ctx, "Folder rename denied outside granted scope, kb_id=%s from=%s to=%s",
+			secutils.SanitizeForLog(kbID), secutils.SanitizeForLog(req.From), secutils.SanitizeForLog(req.To))
+		c.Error(errors.NewForbiddenError("No permission to rename folders in this scope"))
+		return
+	}
+
 	affected, err := h.kgService.RenameKnowledgeFolder(ctx, kbID, req.From, req.To)
 	if err != nil {
 		if appErr, ok := errors.IsAppError(err); ok {
@@ -1817,28 +1895,30 @@ func (h *KnowledgeHandler) requireKnowledgeWriteAccess(
 
 // requireKnowledgeInKB verifies every ID exists and belongs to the given
 // knowledge base, so a batch operation cannot reach across knowledge bases.
+// It returns the loaded rows so callers can apply per-document checks (e.g.
+// folder-scope grants) without a second fetch.
 func (h *KnowledgeHandler) requireKnowledgeInKB(
 	ctx context.Context,
 	tenantID uint64,
 	kbID string,
 	ids []string,
-) error {
+) ([]*types.Knowledge, error) {
 	knowledgeList, err := h.kgService.GetKnowledgeBatch(ctx, tenantID, ids)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
-		return errors.NewInternalServerError(err.Error())
+		return nil, errors.NewInternalServerError(err.Error())
 	}
 	if len(knowledgeList) != len(ids) {
-		return errors.NewBadRequestError("One or more knowledge entries not found")
+		return nil, errors.NewBadRequestError("One or more knowledge entries not found")
 	}
 	for _, k := range knowledgeList {
 		if k.KnowledgeBaseID != kbID {
-			return errors.NewBadRequestError(
+			return nil, errors.NewBadRequestError(
 				fmt.Sprintf("Knowledge %s does not belong to knowledge base %s",
 					secutils.SanitizeForLog(k.ID), secutils.SanitizeForLog(kbID)))
 		}
 	}
-	return nil
+	return knowledgeList, nil
 }
 
 // DeleteKnowledge godoc
@@ -1989,6 +2069,15 @@ func (h *KnowledgeHandler) BatchDeleteKnowledge(c *gin.Context) {
 			c.Error(errors.NewBadRequestError(
 				fmt.Sprintf("Knowledge %s does not belong to knowledge base %s",
 					secutils.SanitizeForLog(k.ID), secutils.SanitizeForLog(kbID))))
+			return
+		}
+		// Folder-scoped share grants: every deleted document's folder must be
+		// covered; a whole-KB pass at the boundary does not lift the folder
+		// restriction.
+		if !access.RequireKBFolderPermission(ctx, kbID, k.FolderPath, types.OrgRoleEditor) {
+			logger.Warnf(ctx, "Batch delete denied outside granted folder scope, kb_id=%s knowledge_id=%s folder=%s",
+				secutils.SanitizeForLog(kbID), secutils.SanitizeForLog(k.ID), secutils.SanitizeForLog(k.FolderPath))
+			c.Error(errors.NewForbiddenError("No permission to delete knowledge in this folder"))
 			return
 		}
 	}
@@ -2849,6 +2938,35 @@ func (h *KnowledgeHandler) UpdateKnowledgeTagBatch(c *gin.Context) {
 		return
 	}
 
+	// Folder-scoped share grants: tag writes are document writes, so every
+	// targeted document's folder must be covered by the grant. The check only
+	// engages when the resolved KB grant actually carries folder scopes —
+	// unrestricted callers (owner, whole-KB share) skip the extra fetch.
+	if authorizedKBID != "" && len(req.Updates) > 0 && access.KBFolderScopesForKB(ctx, authorizedKBID) != nil {
+		targetIDs := make([]string, 0, len(req.Updates))
+		for id := range req.Updates {
+			targetIDs = append(targetIDs, id)
+		}
+		effTenantID, _ := ctx.Value(types.TenantIDContextKey).(uint64)
+		rows, err := h.kgService.GetKnowledgeBatch(ctx, effTenantID, targetIDs)
+		if err == nil {
+			for _, k := range rows {
+				if k.KnowledgeBaseID != authorizedKBID {
+					_ = c.Error(errors.NewBadRequestError(
+						fmt.Sprintf("Knowledge %s does not belong to knowledge base %s",
+							secutils.SanitizeForLog(k.ID), secutils.SanitizeForLog(authorizedKBID))))
+					return
+				}
+				if !access.RequireKBFolderPermission(ctx, authorizedKBID, k.FolderPath, types.OrgRoleEditor) {
+					logger.Warnf(ctx, "Tag update denied outside granted folder scope, kb_id=%s knowledge_id=%s folder=%s",
+						secutils.SanitizeForLog(authorizedKBID), secutils.SanitizeForLog(k.ID), secutils.SanitizeForLog(k.FolderPath))
+					_ = c.Error(errors.NewForbiddenError("No permission to update knowledge in this folder"))
+					return
+				}
+			}
+		}
+	}
+
 	if err := h.kgService.UpdateKnowledgeTagBatch(ctx, authorizedKBID, req.Updates); err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
@@ -3481,6 +3599,12 @@ func (h *KnowledgeHandler) BatchReparseKnowledge(c *gin.Context) {
 			c.Error(errors.NewBadRequestError(
 				fmt.Sprintf("Knowledge %s does not belong to knowledge base %s",
 					secutils.SanitizeForLog(k.ID), secutils.SanitizeForLog(kbID))))
+			return
+		}
+		// Folder-scoped share grants: reparse is a write on the document's
+		// folder and must stay inside the granted subtree.
+		if !access.RequireKBFolderPermission(ctx, kbID, k.FolderPath, types.OrgRoleEditor) {
+			_ = c.Error(errors.NewForbiddenError("No permission to reparse knowledge in this folder"))
 			return
 		}
 	}

@@ -1,6 +1,8 @@
 package types
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 
 	"gorm.io/gorm"
@@ -206,6 +208,12 @@ type KnowledgeBaseShare struct {
 	SourceTenantID uint64 `json:"source_tenant_id" gorm:"not null;index"`
 	// Permission level (admin/editor/viewer)
 	Permission OrgMemberRole `json:"permission" gorm:"type:varchar(32);not null;default:'viewer'"`
+	// FolderPath optionally restricts this grant to one folder subtree of the
+	// knowledge base (folder_path itself plus every descendant folder). nil
+	// shares the whole knowledge base; the empty string never reaches the
+	// database because the API layer normalizes a root-folder scope back to
+	// nil. Path semantics follow NormalizeKnowledgeFolderPath.
+	FolderPath *string `json:"folder_path" gorm:"type:varchar(1024)"`
 	// Creation time
 	CreatedAt time.Time `json:"created_at"`
 	// Last updated time
@@ -232,6 +240,9 @@ type SharedKnowledgeBaseInfo struct {
 	Permission     OrgMemberRole  `json:"permission"`
 	SourceTenantID uint64         `json:"source_tenant_id"`
 	SharedAt       time.Time      `json:"shared_at"`
+	// FolderScopes lists the granted folder subtrees of this share (merged
+	// across shares of the same KB). nil = the whole knowledge base.
+	FolderScopes []*string `json:"folder_scopes,omitempty"`
 }
 
 // AgentShare represents a sharing record of an agent to an organization
@@ -390,11 +401,43 @@ type InviteMemberRequest struct {
 type ShareKnowledgeBaseRequest struct {
 	OrganizationID string        `json:"organization_id" binding:"required"`
 	Permission     OrgMemberRole `json:"permission" binding:"required"`
+	// FolderPath optionally scopes the share to one folder subtree. nil shares
+	// the whole knowledge base; an empty string is normalized to nil (whole KB).
+	FolderPath *string `json:"folder_path"`
 }
 
 // UpdateSharePermissionRequest represents a request to update share permission
 type UpdateSharePermissionRequest struct {
 	Permission OrgMemberRole `json:"permission" binding:"required"`
+	// FolderPath updates the share's folder scope when FolderPathSet is true:
+	// nil then means "share the whole knowledge base", a non-nil value scopes
+	// the share to that folder. FolderPathSet distinguishes an omitted
+	// "folder_path" key (keep the current scope) from an explicit null
+	// (clear the folder scope) — a plain *string cannot tell the two apart.
+	FolderPath    *string `json:"folder_path"`
+	FolderPathSet bool    `json:"-"`
+}
+
+// UnmarshalJSON implements custom decoding so the handler can tell an
+// omitted "folder_path" key from an explicit "folder_path": null.
+func (r *UpdateSharePermissionRequest) UnmarshalJSON(data []byte) error {
+	// folderPathWire mirrors the wire format of this struct.
+	type folderPathWire struct {
+		Permission OrgMemberRole `json:"permission"`
+		FolderPath *string       `json:"folder_path"`
+	}
+	var wire folderPathWire
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&wire); err != nil {
+		return err
+	}
+	r.Permission = wire.Permission
+	r.FolderPath = wire.FolderPath
+	// The key is present when the raw payload contains "folder_path" at all;
+	// a present-but-null key still counts as an explicit clear.
+	r.FolderPathSet = bytes.Contains(data, []byte(`"folder_path"`))
+	return nil
 }
 
 // OrganizationResponse represents an organization in API responses
@@ -475,9 +518,10 @@ type KnowledgeBaseShareResponse struct {
 	SharedByUserID    string    `json:"shared_by_user_id"`
 	SharedByUsername  string    `json:"shared_by_username"`
 	SourceTenantID    uint64    `json:"source_tenant_id"`
-	Permission        string    `json:"permission"`     // Share permission (what the space was granted: viewer/editor)
-	MyRoleInOrg       string    `json:"my_role_in_org"` // Current user's role in this organization (admin/editor/viewer)
-	MyPermission      string    `json:"my_permission"`  // Effective permission for current user = min(Permission, MyRoleInOrg)
+	FolderPath        *string   `json:"folder_path"`                    // nil = whole knowledge base; otherwise the granted folder subtree
+	Permission        string    `json:"permission"`                     // Share permission (what the space was granted: viewer/editor)
+	MyRoleInOrg       string    `json:"my_role_in_org"`                 // Current user's role in this organization (admin/editor/viewer)
+	MyPermission      string    `json:"my_permission"`                  // Effective permission for current user = min(Permission, MyRoleInOrg)
 	CreatedAt         time.Time `json:"created_at"`
 	RequireApproval   bool      `json:"require_approval"`
 }

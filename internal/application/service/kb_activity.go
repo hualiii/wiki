@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/Tencent/WeKnora/internal/application/access"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -98,6 +99,37 @@ func withKBActivitySuppressed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, kbActivitySuppressedContextKey{}, true)
 }
 
+// recordKBActivityCrossTenantContext annotates activity rows produced by a
+// cross-organization actor. When the authenticated caller's workspace differs
+// from the resource workspace, the row describes an operation performed
+// through a knowledge base share: record who acted (their tenant), through
+// which organization's grant, and — for folder-scoped shares — on which
+// folder. Best-effort by design: absent context simply omits the fields.
+func recordKBActivityCrossTenantContext(ctx context.Context, kbID string, details map[string]any) {
+	caller := types.CallerFromContext(ctx)
+	if caller.TenantID == 0 {
+		return
+	}
+	if tenantID, ok := types.TenantIDFromContext(ctx); ok && caller.TenantID == tenantID {
+		return // own-workspace operation; regular actor fields suffice
+	}
+	if _, exists := details["cross_tenant_actor"]; !exists {
+		details["cross_tenant_actor"] = true
+		details["actor_tenant_id"] = caller.TenantID
+	}
+	if folderPath, ok := details["folder_path"].(string); ok {
+		if scope := access.CoveringKBFolderScope(ctx, kbID, folderPath); scope != nil {
+			if _, exists := details["organization_id"]; !exists && scope.OrganizationID != "" {
+				details["organization_id"] = scope.OrganizationID
+			}
+		}
+	} else if scopes := access.KBFolderScopesForKB(ctx, kbID); len(scopes) == 1 && scopes[0].Path == "" {
+		if _, exists := details["organization_id"]; !exists && scopes[0].OrganizationID != "" {
+			details["organization_id"] = scopes[0].OrganizationID
+		}
+	}
+}
+
 // recordKBActivity appends one bounded, non-secret activity summary to the
 // existing audit stream. It is deliberately best-effort, matching the audit
 // service's failure semantics: a temporary audit outage must not roll back a
@@ -159,6 +191,7 @@ func recordKBActivity(
 			activityDetails["agent_acting_via"] = via
 		}
 	}
+	recordKBActivityCrossTenantContext(ctx, kbID, activityDetails)
 	if task, ok := ctx.Value(kbActivityTaskContextKey{}).(kbActivityTaskMetadata); ok {
 		if task.TaskID != "" {
 			if _, exists := activityDetails["task_id"]; !exists {

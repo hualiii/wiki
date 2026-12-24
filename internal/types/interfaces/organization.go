@@ -105,8 +105,13 @@ type OrganizationRepository interface {
 // read-only on shared resources.
 type KBShareService interface {
 	// Share Management
-	ShareKnowledgeBase(ctx context.Context, kbID string, orgID string, userID string, tenantID uint64, permission types.OrgMemberRole) (*types.KnowledgeBaseShare, error)
-	UpdateSharePermission(ctx context.Context, shareID string, permission types.OrgMemberRole, userID string, tenantID uint64) error
+	// ShareKnowledgeBase creates or refreshes the share of kbID to orgID.
+	// folderPath scopes the share to one folder subtree (nil = whole KB);
+	// an empty path is normalized to nil.
+	ShareKnowledgeBase(ctx context.Context, kbID string, orgID string, userID string, tenantID uint64, permission types.OrgMemberRole, folderPath *string) (*types.KnowledgeBaseShare, error)
+	// UpdateSharePermission updates a share's permission and, when
+	// folderPathSet is true, its folder scope (nil then = whole KB).
+	UpdateSharePermission(ctx context.Context, shareID string, permission types.OrgMemberRole, folderPath *string, folderPathSet bool, userID string, tenantID uint64) error
 	RemoveShare(ctx context.Context, shareID string, userID string, tenantID uint64) error
 
 	// Query
@@ -126,6 +131,16 @@ type KBShareService interface {
 	// caller's tenant. callerTenantRole is the caller's tenant-RBAC
 	// role and is used to apply the Viewer cap.
 	CheckTenantKBPermission(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole) (types.OrgMemberRole, bool, error)
+	// CheckTenantKBGrants resolves the caller's full grant set on a shared KB,
+	// preserving every folder-scoped grant so per-path permissions can be
+	// computed at resource entry points. The returned permission is the
+	// KB-boundary role (max across grants); WholeKB reports whether a
+	// whole-KB grant overrides the folder restrictions.
+	CheckTenantKBGrants(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole) (types.KBShareGrants, error)
+	// CheckTenantKBFolderPermission resolves the effective permission on one
+	// folder path. Whole-KB grants cover every path at their role;
+	// folder-scoped grants cover only their subtree. Returns (role, covered).
+	CheckTenantKBFolderPermission(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole, folderPath string) (types.OrgMemberRole, bool, error)
 	// HasTenantKBPermission is a thin "do I have at least N" wrapper over
 	// CheckTenantKBPermission.
 	HasTenantKBPermission(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole, requiredRole types.OrgMemberRole) (bool, error)

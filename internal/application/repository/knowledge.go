@@ -206,6 +206,31 @@ func applyKnowledgeListFilter(query *gorm.DB, filter types.KnowledgeListFilter) 
 			)
 		}
 	}
+	// Folder-scoped share grants: keep only rows inside at least one granted
+	// subtree. Applied at SQL level so COUNT/pagination cannot leak rows the
+	// grant does not cover. A nil entry (whole-KB grant) removes the limit.
+	if len(filter.GrantedFolderScopes) > 0 {
+		restricted := false
+		conditions := make([]string, 0, len(filter.GrantedFolderScopes))
+		args := make([]interface{}, 0, len(filter.GrantedFolderScopes)*3)
+		for _, scope := range filter.GrantedFolderScopes {
+			if scope == nil {
+				restricted = false
+				break
+			}
+			allowed := types.NormalizeKnowledgeFolderPath(*scope)
+			if allowed == "" {
+				restricted = false
+				break
+			}
+			restricted = true
+			conditions = append(conditions, "(folder_path = ? OR folder_path LIKE ? ESCAPE ?)")
+			args = append(args, allowed, escapeLikeKeyword(allowed)+"/%", likeEscapeChar)
+		}
+		if restricted {
+			query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
+		}
+	}
 	return query
 }
 
@@ -282,6 +307,50 @@ func (r *knowledgeRepository) ListKnowledgeFolderCounts(
 		return nil, err
 	}
 	return counts, nil
+}
+
+// ListKnowledgeIDsInFolderScopes returns the IDs of a knowledge base's
+// entries whose folder_path falls inside any of the given scopes. nil scopes
+// (or a nil entry) mean "every entry of the knowledge base". Rows mid-deletion
+// are excluded so retrieval allowlists match the visible document list.
+func (r *knowledgeRepository) ListKnowledgeIDsInFolderScopes(
+	ctx context.Context,
+	tenantID uint64,
+	kbID string,
+	scopes []*string,
+) ([]string, error) {
+	query := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND knowledge_base_id = ?", tenantID, kbID).
+		Where("parse_status <> ?", types.ParseStatusDeleting)
+
+	if len(scopes) > 0 {
+		conditions := make([]string, 0, len(scopes))
+		args := make([]interface{}, 0, len(scopes)*3)
+		restricted := false
+		for _, scope := range scopes {
+			if scope == nil {
+				restricted = false
+				break
+			}
+			allowed := types.NormalizeKnowledgeFolderPath(*scope)
+			if allowed == "" {
+				restricted = false
+				break
+			}
+			restricted = true
+			conditions = append(conditions, "(folder_path = ? OR folder_path LIKE ? ESCAPE ?)")
+			args = append(args, allowed, escapeLikeKeyword(allowed)+"/%", likeEscapeChar)
+		}
+		if restricted {
+			query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
+		}
+	}
+
+	var ids []string
+	if err := query.Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // UpdateKnowledgeFolderPath files the given knowledge entries under folderPath.
@@ -1117,6 +1186,10 @@ func (r *knowledgeRepository) SearchKnowledge(
 }
 
 // SearchKnowledgeInScopes searches knowledge items by keyword within the given (tenant_id, kb_id) scopes (e.g. own + shared KBs).
+// A scope may additionally carry a folder subtree restriction (FolderPath): rows
+// outside that subtree never enter the result, so keyword search cannot leak
+// documents from un-shared folders. Conditions are applied in SQL — not after
+// fetching — so totals, pagination and the visible rows all respect the grant.
 func (r *knowledgeRepository) SearchKnowledgeInScopes(
 	ctx context.Context,
 	scopes []types.KnowledgeSearchScope,
@@ -1133,13 +1206,36 @@ func (r *knowledgeRepository) SearchKnowledgeInScopes(
 		KnowledgeBaseName string `gorm:"column:knowledge_base_name"`
 	}
 
-	placeholders := make([]string, len(scopes))
-	args := make([]interface{}, 0, len(scopes)*2)
-	for i, s := range scopes {
-		placeholders[i] = "(?,?)"
-		args = append(args, s.TenantID, s.KBID)
+	// Split scopes: whole-KB scopes keep the compact tuple-IN form; folder
+	// scopes get their own bounded condition, isolated by parentheses so one
+	// scope's tenant/KB/folder values cannot bleed into another's.
+	wholeKBScopes := make([]types.KnowledgeSearchScope, 0, len(scopes))
+	folderScopes := make([]types.KnowledgeSearchScope, 0, len(scopes))
+	for _, s := range scopes {
+		if s.FolderPath == nil || types.NormalizeKnowledgeFolderPath(*s.FolderPath) == "" {
+			wholeKBScopes = append(wholeKBScopes, s)
+		} else {
+			folderScopes = append(folderScopes, s)
+		}
 	}
-	scopeCondition := "(knowledges.tenant_id, knowledges.knowledge_base_id) IN (" + strings.Join(placeholders, ",") + ")"
+
+	conditions := make([]string, 0, 2)
+	args := make([]interface{}, 0, len(scopes)*4)
+	if len(wholeKBScopes) > 0 {
+		placeholders := make([]string, len(wholeKBScopes))
+		for i, s := range wholeKBScopes {
+			placeholders[i] = "(?,?)"
+			args = append(args, s.TenantID, s.KBID)
+		}
+		conditions = append(conditions, "(knowledges.tenant_id, knowledges.knowledge_base_id) IN ("+strings.Join(placeholders, ",")+")")
+	}
+	for _, s := range folderScopes {
+		allowed := types.NormalizeKnowledgeFolderPath(*s.FolderPath)
+		conditions = append(conditions,
+			"(knowledges.tenant_id = ? AND knowledges.knowledge_base_id = ? AND (knowledges.folder_path = ? OR knowledges.folder_path LIKE ? ESCAPE ?))")
+		args = append(args, s.TenantID, s.KBID, allowed, escapeLikeKeyword(allowed)+"/%", likeEscapeChar)
+	}
+	scopeCondition := "(" + strings.Join(conditions, " OR ") + ")"
 
 	query := r.db.WithContext(ctx).
 		Table("knowledges").

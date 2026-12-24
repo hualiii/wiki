@@ -20,6 +20,9 @@ var (
 	ErrNotKBOwner            = errors.New("only knowledge base owner can share")
 	// ErrOrgRoleCannotShare: only editors and admins (in tenant's org role) may share KBs to that org; viewers cannot
 	ErrOrgRoleCannotShare = errors.New("only editors and admins can share knowledge bases to this organization")
+	// ErrFolderScopeNotSupported: folder-scoped shares only apply to document
+	// knowledge bases; FAQ knowledge bases have no folder dimension.
+	ErrFolderScopeNotSupported = errors.New("folder-scoped shares are only supported for document knowledge bases")
 )
 
 // kbShareService implements KBShareService.
@@ -73,10 +76,74 @@ func applyTenantRoleCap(p types.OrgMemberRole, callerTenantRole types.TenantRole
 	return p
 }
 
+// normalizeShareFolderPath canonicalizes a client-supplied share folder
+// scope: nil passes through; a root path ("", "/", ...) normalizes to nil so
+// "whole KB" has a single stored spelling; anything else keeps its canonical
+// relative form (see NormalizeKnowledgeFolderPath).
+func normalizeShareFolderPath(folderPath *string) *string {
+	if folderPath == nil {
+		return nil
+	}
+	normalized := types.NormalizeKnowledgeFolderPath(*folderPath)
+	if normalized == "" {
+		return nil
+	}
+	return &normalized
+}
+
+// folderPathStringForLog renders a share's folder scope for audit details:
+// an empty string means the whole knowledge base.
+func folderPathStringForLog(folderPath *string) string {
+	if folderPath == nil {
+		return ""
+	}
+	return *folderPath
+}
+
+// shareFolderScopesPtr renders one share's folder scope for SharedKnowledgeBaseInfo:
+// nil for whole-KB grants, otherwise the single normalized scope.
+func shareFolderScopesPtr(share *types.KnowledgeBaseShare) []*string {
+	if share == nil || share.FolderPath == nil {
+		return nil
+	}
+	path := types.NormalizeKnowledgeFolderPath(*share.FolderPath)
+	if path == "" {
+		return nil
+	}
+	return []*string{&path}
+}
+
+// unionShareFolderScopes merges two grant-scope lists. nil on either side
+// means "whole KB", which absorbs every other scope.
+func unionShareFolderScopes(a, b []*string) []*string {
+	if a == nil || b == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(a)+len(b))
+	merged := make([]*string, 0, len(a)+len(b))
+	for _, scope := range append(append([]*string(nil), a...), b...) {
+		if scope == nil {
+			return nil
+		}
+		path := types.NormalizeKnowledgeFolderPath(*scope)
+		if path == "" {
+			return nil
+		}
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		p := path
+		merged = append(merged, &p)
+	}
+	return merged
+}
+
 // ShareKnowledgeBase shares a knowledge base to an organization.
 // Caller must be in a tenant that owns the KB *and* be a member of the
-// target org with at least editor role.
-func (s *kbShareService) ShareKnowledgeBase(ctx context.Context, kbID string, orgID string, userID string, tenantID uint64, permission types.OrgMemberRole) (*types.KnowledgeBaseShare, error) {
+// target org with at least editor role. folderPath scopes the share to one
+// folder subtree; nil (or a root path, normalized to nil) shares the whole KB.
+func (s *kbShareService) ShareKnowledgeBase(ctx context.Context, kbID string, orgID string, userID string, tenantID uint64, permission types.OrgMemberRole, folderPath *string) (*types.KnowledgeBaseShare, error) {
 	logger.Infof(ctx, "Sharing knowledge base %s to organization %s", kbID, orgID)
 
 	kb, err := s.kbRepo.GetKnowledgeBaseByID(ctx, kbID)
@@ -85,6 +152,16 @@ func (s *kbShareService) ShareKnowledgeBase(ctx context.Context, kbID string, or
 	}
 	if kb.TenantID != tenantID {
 		return nil, ErrNotKBOwner
+	}
+
+	normalizedPath := normalizeShareFolderPath(folderPath)
+
+	// FAQ knowledge bases have no folder dimension (their content lives in
+	// chunks, not foldered documents), so a folder scope on them would grant
+	// nothing while the KB boundary still passes. Reject it outright instead
+	// of minting an unusable grant.
+	if normalizedPath != nil && kb.Type != types.KnowledgeBaseTypeDocument {
+		return nil, ErrFolderScopeNotSupported
 	}
 
 	_, err = s.orgRepo.GetByID(ctx, orgID)
@@ -118,6 +195,7 @@ func (s *kbShareService) ShareKnowledgeBase(ctx context.Context, kbID string, or
 		SharedByUserID:  userID,
 		SourceTenantID:  tenantID,
 		Permission:      permission,
+		FolderPath:      normalizedPath,
 		CreatedAt:       time.Now(),
 		UpdatedAt:       time.Now(),
 	}
@@ -129,13 +207,14 @@ func (s *kbShareService) ShareKnowledgeBase(ctx context.Context, kbID string, or
 				return nil, err
 			}
 			existingShare.Permission = permission
+			existingShare.FolderPath = normalizedPath
 			existingShare.UpdatedAt = time.Now()
 			if err := s.shareRepo.Update(ctx, existingShare); err != nil {
 				return nil, err
 			}
 			recordKBActivity(ctx, s.audit, kb.TenantID, kb.ID, types.AuditActionKBSharePermissionChanged,
 				"knowledge_base_share", existingShare.ID, types.AuditOutcomeSuccess,
-				map[string]any{"organization_id": orgID, "permission": permission})
+				map[string]any{"organization_id": orgID, "permission": permission, "folder_path": folderPathStringForLog(normalizedPath)})
 			return existingShare, nil
 		}
 		return nil, err
@@ -144,13 +223,16 @@ func (s *kbShareService) ShareKnowledgeBase(ctx context.Context, kbID string, or
 	logger.Infof(ctx, "Knowledge base %s shared successfully to organization %s", kbID, orgID)
 	recordKBActivity(ctx, s.audit, kb.TenantID, kb.ID, types.AuditActionKBShareAdded,
 		"knowledge_base_share", share.ID, types.AuditOutcomeSuccess,
-		map[string]any{"organization_id": orgID, "permission": permission})
+		map[string]any{"organization_id": orgID, "permission": permission, "folder_path": folderPathStringForLog(normalizedPath)})
 	return share, nil
 }
 
 // UpdateSharePermission updates a share's permission. See canManageShare for
 // who may do so; an org admin outside the source tenant may only lower it.
-func (s *kbShareService) UpdateSharePermission(ctx context.Context, shareID string, permission types.OrgMemberRole, userID string, tenantID uint64) error {
+// When folderPathSet is true the share's folder scope is also updated (nil
+// then = whole KB); when false the scope is kept, so clients that omit the
+// field never accidentally widen the share.
+func (s *kbShareService) UpdateSharePermission(ctx context.Context, shareID string, permission types.OrgMemberRole, folderPath *string, folderPathSet bool, userID string, tenantID uint64) error {
 	share, err := s.shareRepo.GetByID(ctx, shareID)
 	if err != nil {
 		if errors.Is(err, repository.ErrKBShareNotFound) {
@@ -172,6 +254,9 @@ func (s *kbShareService) UpdateSharePermission(ctx context.Context, shareID stri
 	}
 
 	share.Permission = permission
+	if folderPathSet {
+		share.FolderPath = normalizeShareFolderPath(folderPath)
+	}
 	share.UpdatedAt = time.Now()
 
 	if err := s.shareRepo.Update(ctx, share); err != nil {
@@ -179,7 +264,7 @@ func (s *kbShareService) UpdateSharePermission(ctx context.Context, shareID stri
 	}
 	recordKBActivity(ctx, s.audit, share.SourceTenantID, share.KnowledgeBaseID, types.AuditActionKBSharePermissionChanged,
 		"knowledge_base_share", share.ID, types.AuditOutcomeSuccess,
-		map[string]any{"organization_id": share.OrganizationID, "permission": permission})
+		map[string]any{"organization_id": share.OrganizationID, "permission": permission, "folder_path": folderPathStringForLog(share.FolderPath)})
 	return nil
 }
 
@@ -335,6 +420,7 @@ func (s *kbShareService) ListSharedKnowledgeBases(ctx context.Context, tenantID 
 			Permission:     effective,
 			SourceTenantID: share.SourceTenantID,
 			SharedAt:       share.CreatedAt,
+			FolderScopes:   shareFolderScopesPtr(share),
 		}
 
 		if share.Organization != nil {
@@ -346,7 +432,14 @@ func (s *kbShareService) ListSharedKnowledgeBases(ctx context.Context, tenantID 
 			kbInfoMap[kbID] = info
 		} else {
 			if effective.HasPermission(existing.Permission) && effective != existing.Permission {
+				// Keep the wider grant set: the merged entry must reflect
+				// every folder the caller can reach, not just the
+				// highest-permission share's scope.
+				folderScopes := existing.FolderScopes
+				info.FolderScopes = unionShareFolderScopes(info.FolderScopes, folderScopes)
 				kbInfoMap[kbID] = info
+			} else {
+				existing.FolderScopes = unionShareFolderScopes(existing.FolderScopes, info.FolderScopes)
 			}
 		}
 	}
@@ -472,24 +565,22 @@ func (s *kbShareService) GetShareByKBAndOrg(ctx context.Context, kbID string, or
 	return share, nil
 }
 
-// CheckTenantKBPermission resolves the caller's effective permission on a KB
-// reached via org sharing. Returns (effectiveRole, isShared, err).
-//
-// effectiveRole is the maximum role across all shares of this KB into orgs
-// where the caller's tenant is a member, capped by the 3-D rule. Empty
-// when isShared is false.
-func (s *kbShareService) CheckTenantKBPermission(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole) (types.OrgMemberRole, bool, error) {
+// resolveTenantKBGrants resolves the caller's full grant set on a KB reached
+// via org sharing. Every active share contributes one grant after the 3-D
+// cap; folder-scoped grants keep their path so resource entry points can
+// compute per-path permissions. Shares lapse with their organization and
+// with the source tenant's membership (see kbShareSourceMemberJoin).
+func (s *kbShareService) resolveTenantKBGrants(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole) (types.KBShareGrants, error) {
+	grants := types.KBShareGrants{}
+	if callerTenantID == 0 {
+		return grants, nil
+	}
 	shares, err := s.shareRepo.ListByKnowledgeBase(ctx, kbID)
 	if err != nil {
-		return "", false, err
+		return grants, err
 	}
 
-	var highest types.OrgMemberRole
-	isShared := false
-
 	for _, share := range shares {
-		// A share lapses with its organization and with its source tenant's
-		// membership (see kbShareSourceMemberJoin).
 		if share.Organization == nil {
 			continue
 		}
@@ -501,17 +592,77 @@ func (s *kbShareService) CheckTenantKBPermission(ctx context.Context, kbID strin
 			continue
 		}
 
-		isShared = true
-
 		effective := types.MinOrgRole(share.Permission, tm.Role)
 		effective = applyTenantRoleCap(effective, callerTenantRole)
-
-		if highest == "" || effective.HasPermission(highest) {
-			highest = effective
+		if !effective.IsValid() {
+			continue
 		}
-	}
 
-	return highest, isShared, nil
+		grants.Shared = true
+		if grants.Permission == "" || effective.HasPermission(grants.Permission) {
+			grants.Permission = effective
+		}
+
+		if share.FolderPath == nil {
+			grants.WholeKB = true
+			if grants.WholeKBPermission == "" || effective.HasPermission(grants.WholeKBPermission) {
+				grants.WholeKBPermission = effective
+			}
+			// The empty-path entry keeps the whole-KB grant's organization
+			// attribution available for cross-org audit trails.
+			grants.FolderScopes = append(grants.FolderScopes, types.KBFolderScope{
+				Path: "", Permission: effective, OrganizationID: share.OrganizationID,
+			})
+			continue
+		}
+		path := types.NormalizeKnowledgeFolderPath(*share.FolderPath)
+		if path == "" {
+			// A stored root scope behaves like a whole-KB grant.
+			grants.WholeKB = true
+			if grants.WholeKBPermission == "" || effective.HasPermission(grants.WholeKBPermission) {
+				grants.WholeKBPermission = effective
+			}
+			grants.FolderScopes = append(grants.FolderScopes, types.KBFolderScope{
+				Path: "", Permission: effective, OrganizationID: share.OrganizationID,
+			})
+			continue
+		}
+		grants.FolderScopes = append(grants.FolderScopes, types.KBFolderScope{
+			Path: path, Permission: effective, OrganizationID: share.OrganizationID,
+		})
+	}
+	return grants, nil
+}
+
+// CheckTenantKBGrants implements interfaces.KBShareService.
+func (s *kbShareService) CheckTenantKBGrants(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole) (types.KBShareGrants, error) {
+	return s.resolveTenantKBGrants(ctx, kbID, callerTenantID, callerTenantRole)
+}
+
+// CheckTenantKBFolderPermission implements interfaces.KBShareService.
+func (s *kbShareService) CheckTenantKBFolderPermission(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole, folderPath string) (types.OrgMemberRole, bool, error) {
+	grants, err := s.resolveTenantKBGrants(ctx, kbID, callerTenantID, callerTenantRole)
+	if err != nil {
+		return "", false, err
+	}
+	permission, covered := grants.FolderPermission(folderPath)
+	return permission, covered, nil
+}
+
+// CheckTenantKBPermission resolves the caller's effective permission on a KB
+// reached via org sharing. Returns (effectiveRole, isShared, err).
+//
+// effectiveRole is the maximum role across all grants of this KB into orgs
+// where the caller's tenant is a member, capped by the 3-D rule. Folder-scoped
+// grants contribute to this KB-boundary role; the per-folder restriction is
+// enforced by CheckTenantKBFolderPermission at each resource entry point.
+// Empty when isShared is false.
+func (s *kbShareService) CheckTenantKBPermission(ctx context.Context, kbID string, callerTenantID uint64, callerTenantRole types.TenantRole) (types.OrgMemberRole, bool, error) {
+	grants, err := s.resolveTenantKBGrants(ctx, kbID, callerTenantID, callerTenantRole)
+	if err != nil {
+		return "", false, err
+	}
+	return grants.Permission, grants.Shared, nil
 }
 
 // HasTenantKBPermission is a thin "do I have at least N" wrapper over

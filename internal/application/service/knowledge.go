@@ -996,6 +996,19 @@ func (s *knowledgeService) ListKnowledgeIDsByTagIDs(
 	return s.repo.ListIDsByTagIDs(ctx, tenantID, kbID, tagIDs)
 }
 
+// ListKnowledgeIDsInFolderScopes returns the knowledge IDs whose folder_path
+// falls inside any of the given scopes; nil scopes mean every entry of the
+// knowledge base. Used to resolve folder-scoped share grants into retrieval
+// allowlists (see restrictParamsToFolders and buildSearchTargets).
+func (s *knowledgeService) ListKnowledgeIDsInFolderScopes(
+	ctx context.Context,
+	tenantID uint64,
+	kbID string,
+	scopes []*string,
+) ([]string, error) {
+	return s.repo.ListKnowledgeIDsInFolderScopes(ctx, tenantID, kbID, scopes)
+}
+
 // validateKnowledgeTagIDs ensures every tag exists and belongs to the given knowledge base.
 func (s *knowledgeService) validateKnowledgeTagIDs(
 	ctx context.Context,
@@ -1210,17 +1223,31 @@ func (s *knowledgeService) SearchKnowledge(ctx context.Context, keyword string, 
 
 	// Shared knowledge bases (document type only). Plan 3 of #1303 keys
 	// the share lookup on (tenantID, callerTenantRole); userID is no
-	// longer load-bearing for org-share access.
+	// longer load-bearing for org-share access. Folder-scoped grants add
+	// one scope per granted subtree: the SQL search applies the folder
+	// condition per scope, so keyword search cannot surface documents
+	// outside the granted folders.
 	if s.kbShareService != nil {
 		if caller.UserID != "" {
 			callerTenantRole := caller.Role
 			sharedList, err := s.kbShareService.ListSharedKnowledgeBases(ctx, tenantID, callerTenantRole)
 			if err == nil {
 				for _, info := range sharedList {
-					if info != nil && info.KnowledgeBase != nil && info.KnowledgeBase.Type == types.KnowledgeBaseTypeDocument {
+					if info == nil || info.KnowledgeBase == nil || info.KnowledgeBase.Type != types.KnowledgeBaseTypeDocument {
+						continue
+					}
+					if len(info.FolderScopes) == 0 {
 						scopes = append(scopes, types.KnowledgeSearchScope{
 							TenantID: info.SourceTenantID,
 							KBID:     info.KnowledgeBase.ID,
+						})
+						continue
+					}
+					for _, folderScope := range info.FolderScopes {
+						scopes = append(scopes, types.KnowledgeSearchScope{
+							TenantID:   info.SourceTenantID,
+							KBID:       info.KnowledgeBase.ID,
+							FolderPath: folderScope,
 						})
 					}
 				}

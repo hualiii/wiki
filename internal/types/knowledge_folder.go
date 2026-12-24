@@ -148,6 +148,174 @@ type KnowledgeFolderTree struct {
 	Folders []*KnowledgeFolderNode `json:"folders"`
 }
 
+// PruneKnowledgeFolderTree clips a folder tree to the granted share scopes.
+// nil/empty scopes (whole-KB grant) returns the tree unchanged. Restricted
+// mode keeps only the granted subtrees plus the bare ancestor chain that
+// connects them to the root: ancestors carry zero document counts so counts
+// of unauthorized sibling content never leak, and RootDocumentCount /
+// TotalDocumentCount only aggregate granted subtrees.
+func PruneKnowledgeFolderTree(tree *KnowledgeFolderTree, scopes []*string) *KnowledgeFolderTree {
+	if tree == nil || len(scopes) == 0 {
+		return tree
+	}
+
+	// Flatten the source tree to per-folder direct counts.
+	counts := map[string]int64{}
+	var walk func(n *KnowledgeFolderNode)
+	walk = func(n *KnowledgeFolderNode) {
+		counts[n.Path] = n.DocumentCount
+		for _, child := range n.Children {
+			walk(child)
+		}
+	}
+	for _, top := range tree.Folders {
+		walk(top)
+	}
+
+	// grantedPaths is the union of the granted subtrees' folders. Grant sets
+	// may nest (a folder plus one of its subfolders); the covered set dedupes
+	// them so ancestor totals never double-count.
+	grantedPaths := map[string]bool{}
+	for _, scopePtr := range scopes {
+		if scopePtr == nil {
+			return tree
+		}
+		scope := NormalizeKnowledgeFolderPath(*scopePtr)
+		if scope == "" {
+			return tree
+		}
+		for path := range counts {
+			if path == scope || strings.HasPrefix(path, scope+"/") {
+				grantedPaths[path] = true
+			}
+		}
+	}
+	// grantedSubtreeCount sums direct counts of the granted folders that sit
+	// at or below from. Used for scope nodes, their descendants and the
+	// zero-count ancestor chain (ancestors show the granted subtree total
+	// without exposing sibling content). The empty path means "from the root"
+	// and matches every granted folder.
+	grantedSubtreeCount := func(from string) int64 {
+		var total int64
+		for path := range grantedPaths {
+			if from == "" || path == from || strings.HasPrefix(path, from+"/") {
+				total += counts[path]
+			}
+		}
+		return total
+	}
+
+	pruned := &KnowledgeFolderTree{Folders: []*KnowledgeFolderNode{}}
+	index := map[string]*KnowledgeFolderNode{}
+	children := map[string][]*KnowledgeFolderNode{}
+	scopePaths := map[string]bool{}
+
+	// ensure materializes a scope node and every missing ancestor.
+	var ensure func(path string) *KnowledgeFolderNode
+	ensure = func(path string) *KnowledgeFolderNode {
+		if node, ok := index[path]; ok {
+			return node
+		}
+		node := &KnowledgeFolderNode{Path: path, Name: KnowledgeFolderName(path)}
+		index[path] = node
+		if parent := KnowledgeFolderParent(path); parent == "" {
+			pruned.Folders = append(pruned.Folders, node)
+		} else {
+			ensure(parent)
+			children[parent] = append(children[parent], node)
+		}
+		return node
+	}
+
+	for _, scopePtr := range scopes {
+		scope := NormalizeKnowledgeFolderPath(*scopePtr)
+		scopePaths[scope] = true
+		node := ensure(scope)
+		// Nodes materialized by ensure (the ancestors above the scope) start
+		// at zero and stay zero until the totals pass below, so sibling
+		// content never leaks; the scope node itself reports its granted
+		// subtree.
+		node.DocumentCount = counts[scope]
+		node.TotalCount = grantedSubtreeCount(scope)
+
+		// Rebuild the granted subtree's internal structure from the source
+		// tree so the shared space can navigate below the scope path. Node
+		// parents precede children in the source tree, so ensure() links
+		// each descendant to its parent in order.
+		if src, ok := lookupNode(tree, scope); ok {
+			var attach func(n *KnowledgeFolderNode)
+			attach = func(n *KnowledgeFolderNode) {
+				for _, child := range n.Children {
+					childNode := ensure(child.Path)
+					childNode.DocumentCount = counts[child.Path]
+					childNode.TotalCount = grantedSubtreeCount(child.Path)
+					attach(child)
+				}
+			}
+			attach(src)
+		}
+	}
+
+	// Totals pass: the tree total covers every granted subtree; ancestors
+	// created by ensure show the granted subtree totals beneath them.
+	pruned.TotalDocumentCount = grantedSubtreeCount("")
+	for path, node := range index {
+		if !scopePaths[path] && !insideAnyGrant(path, scopes) {
+			node.TotalCount = grantedSubtreeCount(path)
+		}
+	}
+
+	var sortAll func([]*KnowledgeFolderNode)
+	sortAll = func(list []*KnowledgeFolderNode) {
+		sort.Slice(list, func(i, j int) bool {
+			return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+		})
+		for _, node := range list {
+			if len(node.Children) > 0 {
+				sortAll(node.Children)
+			}
+		}
+	}
+	for path, list := range children {
+		sortAll(list)
+		index[path].Children = list
+	}
+	sortAll(pruned.Folders)
+	return pruned
+}
+
+// insideAnyGrant reports whether path falls inside one of the granted scopes.
+// nil scopes mean unrestricted (whole KB).
+func insideAnyGrant(path string, scopes []*string) bool {
+	if len(scopes) == 0 {
+		return true
+	}
+	return IsWithinAnyFolderScope(path, scopes)
+}
+
+// lookupNode locates a folder node by path inside an existing tree.
+func lookupNode(tree *KnowledgeFolderTree, path string) (*KnowledgeFolderNode, bool) {
+	if path == "" || tree == nil {
+		return nil, false
+	}
+	var find func(list []*KnowledgeFolderNode) *KnowledgeFolderNode
+	find = func(list []*KnowledgeFolderNode) *KnowledgeFolderNode {
+		for _, node := range list {
+			if node.Path == path {
+				return node
+			}
+			if found := find(node.Children); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	if node := find(tree.Folders); node != nil {
+		return node, true
+	}
+	return nil, false
+}
+
 // BuildKnowledgeFolderTree turns the flat per-folder counts returned by the
 // repository into a tree. Intermediate folders that hold no documents of their
 // own (only sub-folders) are materialized so the hierarchy stays connected.

@@ -516,6 +516,12 @@ export default {
       selectOrgPlaceholder: 'Select a shared space to share with',
       permission: 'Permission',
       permissionTip: 'Editable permission allows members to modify knowledge base content, Read-only permission only allows search and Q&A',
+      scopeLabel: 'Share scope',
+      scopeWhole: 'Entire knowledge base',
+      scopeFolder: 'Selected folder',
+      folderPlaceholder: 'Choose a folder to share',
+      scopeTip: 'Sharing a folder includes all its subfolders',
+      scopeWholeBadge: 'Whole KB',
       shareSuccess: 'Knowledge base shared',
       shareFailed: 'Failed to share',
       unshareSuccess: 'Share cancelled',
@@ -529,6 +535,7 @@ export default {
       unshareAction: 'Remove share',
       columns: {
         space: 'Shared Space',
+        scope: 'Scope',
         permission: 'Permission',
         sharedAt: 'Shared',
         operations: 'Actions'

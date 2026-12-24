@@ -72,6 +72,8 @@ export interface KnowledgeBaseShare {
   shared_by_user_id: string
   shared_by_username?: string
   source_tenant_id: number
+  /** 目录级共享范围：null=整个知识库；字符串=授权目录（含全部子目录） */
+  folder_path?: string | null
   /** Share permission: what the space was granted (viewer/editor) */
   permission: 'admin' | 'editor' | 'viewer'
   /** Current user's role in this organization (admin/editor/viewer) */
@@ -98,6 +100,8 @@ export interface SharedKnowledgeBase {
   permission: 'admin' | 'editor' | 'viewer'
   source_tenant_id: number
   shared_at: string
+  /** 授权目录子树列表（多组织授权合并后的并集）；缺省/空=整个知识库 */
+  folder_scopes?: (string | null)[]
 }
 
 /** When set, this KB is visible in the space via a shared agent (read-only, no direct KB share) */
@@ -172,10 +176,17 @@ export interface JoinOrganizationRequest {
 export interface ShareKnowledgeBaseRequest {
   organization_id: string
   permission: 'admin' | 'editor' | 'viewer'
+  /** 文件夹级共享范围：null/undefined=整个知识库；字符串=该目录及其全部子目录 */
+  folder_path?: string | null
 }
 
 export interface UpdateSharePermissionRequest {
   permission: 'admin' | 'editor' | 'viewer'
+  /**
+   * PATCH 语义：省略该键保持原范围不变；null=改为整库共享；
+   * 字符串=改为共享该目录（含全部子目录）。
+   */
+  folder_path?: string | null
 }
 
 // Response types

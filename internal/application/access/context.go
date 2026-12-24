@@ -14,6 +14,8 @@ type kbGrant struct {
 	tenantID   uint64
 	permission types.OrgMemberRole
 	task       bool
+	// folderScopes restricts this grant to folder subtrees. nil = whole KB.
+	folderScopes []types.KBFolderScope
 }
 
 type agentGrant struct {

@@ -269,7 +269,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
 		recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-				"title": knowledge.Title, "source_type": "file", "file_type": knowledge.FileType,
+				"title": knowledge.Title, "source_type": "file", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		// 即使入队失败，也返回knowledge，因为文件已保存
@@ -287,7 +287,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
 		recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-				"title": knowledge.Title, "source_type": "file", "file_type": knowledge.FileType,
+				"title": knowledge.Title, "source_type": "file", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		// 即使入队失败，也返回knowledge，因为文件已保存
@@ -295,7 +295,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 	}
 	recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 		"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
-			"title": knowledge.Title, "source_type": "file", "file_type": knowledge.FileType,
+			"title": knowledge.Title, "source_type": "file", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 			"processing_status": "pending", "task_id": info.ID, "trigger": kbActivityTrigger(ctx),
 		})
 	logger.Infof(
@@ -489,7 +489,7 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-				"title": knowledge.Title, "source_type": "url", "file_type": knowledge.FileType,
+				"title": knowledge.Title, "source_type": "url", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		return knowledge, nil
@@ -506,14 +506,14 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-				"title": knowledge.Title, "source_type": "url", "file_type": knowledge.FileType,
+				"title": knowledge.Title, "source_type": "url", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		return knowledge, nil
 	}
 	recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 		"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
-			"title": knowledge.Title, "source_type": "url", "file_type": knowledge.FileType,
+			"title": knowledge.Title, "source_type": "url", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 			"processing_status": "pending", "task_id": info.ID, "trigger": kbActivityTrigger(ctx),
 		})
 	logger.Infof(ctx, "Enqueued URL process task: id=%s queue=%s knowledge_id=%s", info.ID, info.Queue, knowledge.ID)
@@ -736,7 +736,7 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-				"title": knowledge.Title, "source_type": "file_url", "file_type": knowledge.FileType,
+				"title": knowledge.Title, "source_type": "file_url", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		return knowledge, nil
@@ -753,14 +753,14 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 		s.markKnowledgeEnqueueFailed(ctx, knowledge)
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-				"title": knowledge.Title, "source_type": "file_url", "file_type": knowledge.FileType,
+				"title": knowledge.Title, "source_type": "file_url", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 				"processing_status": "failed", "failure_stage": "enqueue",
 			})
 		return knowledge, nil
 	}
 	recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 		"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
-			"title": knowledge.Title, "source_type": "file_url", "file_type": knowledge.FileType,
+			"title": knowledge.Title, "source_type": "file_url", "folder_path": knowledge.FolderPath, "file_type": knowledge.FileType,
 			"processing_status": "pending", "task_id": info.ID, "trigger": kbActivityTrigger(ctx),
 		})
 	logger.Infof(ctx, "Enqueued file URL process task: id=%s queue=%s knowledge_id=%s", info.ID, info.Queue, knowledge.ID)
@@ -891,20 +891,20 @@ func (s *knowledgeService) CreateKnowledgeFromManual(ctx context.Context,
 			logger.Errorf(ctx, "Failed to enqueue manual processing task for new knowledge: %v", err)
 			recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 				"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-					"title": knowledge.Title, "source_type": "manual", "status": status,
+					"title": knowledge.Title, "source_type": "manual", "folder_path": knowledge.FolderPath, "status": status,
 					"processing_status": "failed", "failure_stage": "enqueue",
 				})
 		} else {
 			recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 				"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
-					"title": knowledge.Title, "source_type": "manual", "status": status,
+					"title": knowledge.Title, "source_type": "manual", "folder_path": knowledge.FolderPath, "status": status,
 					"processing_status": "pending", "task_id": taskID, "trigger": kbActivityTrigger(ctx),
 				})
 		}
 	} else {
 		recordKBActivity(ctx, s.audit, tenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeSuccess, map[string]any{
-				"title": knowledge.Title, "source_type": "manual", "status": status,
+				"title": knowledge.Title, "source_type": "manual", "folder_path": knowledge.FolderPath, "status": status,
 			})
 	}
 
@@ -973,14 +973,14 @@ func (s *knowledgeService) createKnowledgeFromPassageInternal(ctx context.Contex
 		if err := s.processDocumentFromPassage(ctx, kb, knowledge, safePassages); err != nil {
 			recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 				"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-					"title": knowledge.Title, "source_type": "passage",
+					  "title": knowledge.Title, "source_type": "passage", "folder_path": knowledge.FolderPath,
 					"processing_status": knowledge.ParseStatus, "failure_stage": "processing",
 				})
 			return knowledge, err
 		}
 		recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeSuccess, map[string]any{
-				"title": knowledge.Title, "source_type": "passage", "processing_status": knowledge.ParseStatus,
+				"title": knowledge.Title, "source_type": "passage", "folder_path": knowledge.FolderPath, "processing_status": knowledge.ParseStatus,
 			})
 		logger.Infof(ctx, "Knowledge from passage created successfully (sync), ID: %s", knowledge.ID)
 	} else {
@@ -1018,7 +1018,7 @@ func (s *knowledgeService) createKnowledgeFromPassageInternal(ctx context.Contex
 			s.markKnowledgeEnqueueFailed(ctx, knowledge)
 			recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 				"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-					"title": knowledge.Title, "source_type": "passage",
+					  "title": knowledge.Title, "source_type": "passage", "folder_path": knowledge.FolderPath,
 					"processing_status": "failed", "failure_stage": "enqueue",
 				})
 			// 即使入队失败，也返回knowledge
@@ -1036,14 +1036,14 @@ func (s *knowledgeService) createKnowledgeFromPassageInternal(ctx context.Contex
 			s.markKnowledgeEnqueueFailed(ctx, knowledge)
 			recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 				"knowledge", knowledge.ID, types.AuditOutcomeFailed, map[string]any{
-					"title": knowledge.Title, "source_type": "passage",
+					  "title": knowledge.Title, "source_type": "passage", "folder_path": knowledge.FolderPath,
 					"processing_status": "failed", "failure_stage": "enqueue",
 				})
 			return knowledge, nil
 		}
 		recordKBActivity(ctx, s.audit, knowledge.TenantID, kbID, types.AuditActionKnowledgeCreated,
 			"knowledge", knowledge.ID, types.AuditOutcomeAccepted, map[string]any{
-				"title": knowledge.Title, "source_type": "passage", "processing_status": "pending",
+				"title": knowledge.Title, "source_type": "passage", "folder_path": knowledge.FolderPath, "processing_status": "pending",
 				"task_id": info.ID, "trigger": kbActivityTrigger(ctx),
 			})
 		logger.Infof(ctx, "Enqueued passage process task: id=%s queue=%s knowledge_id=%s", info.ID, info.Queue, knowledge.ID)

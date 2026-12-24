@@ -306,6 +306,12 @@ export default {
       selectOrgPlaceholder: 'Выберите общее пространство для предоставления доступа',
       permission: 'Permission',
       permissionTip: 'Editable permission allows members to modify knowledge base content, Read-only permission only allows search and Q&A',
+      scopeLabel: 'Область доступа',
+      scopeWhole: 'Вся база знаний',
+      scopeFolder: 'Выбранная папка',
+      folderPlaceholder: 'Выберите папку для доступа',
+      scopeTip: 'При предоставлении доступа к папке включаются все её подпапки',
+      scopeWholeBadge: 'Вся база',
       shareSuccess: 'Knowledge base shared',
       shareFailed: 'Failed to share',
       unshareSuccess: 'Share cancelled',
@@ -324,6 +330,7 @@ export default {
       permissionEditable: 'Editable',
       columns: {
         space: 'Общее пространство',
+        scope: 'Область',
         permission: 'Permission',
         sharedAt: 'Shared',
         operations: 'Actions'

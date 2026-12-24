@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS kb_shares (
     shared_by_user_id VARCHAR(36) NOT NULL,
     source_tenant_id INTEGER NOT NULL,
     permission VARCHAR(32) NOT NULL DEFAULT 'viewer',
+    folder_path VARCHAR(1024),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     deleted_at DATETIME

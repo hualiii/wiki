@@ -250,6 +250,19 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 		return nil, err
 	}
 
+	// Folder-scoped share grants shape recall itself: the allowed knowledge
+	// ID set is resolved BEFORE vector/keyword retrieval so unauthorized
+	// content never enters fusion, rerank, logs or the model context.
+	// Filtering candidates after recall would degrade quality and leak
+	// through intermediate stages, so it is not an accepted fallback here.
+	emptyResult, err := s.restrictParamsToFolders(ctx, kbs, &params)
+	if err != nil {
+		return nil, err
+	}
+	if emptyResult {
+		return nil, nil
+	}
+
 	// Explicit embedding-model consistency check. Multi-KB searches that
 	// span different embedding spaces would otherwise silently produce
 	// meaningless cross-model scores. Same-model wiki/graph KBs are

@@ -120,6 +120,12 @@ type KnowledgeListFilter struct {
 	// FolderScope selects whether FolderPath matches exactly or includes
 	// descendant folders. FolderScopeAny (the default) ignores folders.
 	FolderScope KnowledgeFolderScope
+	// GrantedFolderScopes, when non-empty, restricts every row to the granted
+	// folder subtrees of folder-scoped KB shares. Each entry covers its path
+	// plus every descendant; a nil entry (whole-KB grant) removes the
+	// restriction entirely. The repository applies this in SQL so totals and
+	// pagination respect the grant — filtering after fetch would leak counts.
+	GrantedFolderScopes []*string
 	// SortBy 指定列表排序字段；公开列表接口会显式提供默认值。
 	SortBy KnowledgeListSortField
 	// SortOrder 指定升序或降序；零值与 desc 等价。
@@ -350,6 +356,12 @@ type ManualKnowledgePayload struct {
 type KnowledgeSearchScope struct {
 	TenantID uint64
 	KBID     string
+	// FolderPath optionally restricts this scope to one folder subtree of the
+	// knowledge base (folder_path plus every descendant folder). nil means the
+	// whole knowledge base. Keyword search applies it in SQL; vector retrieval
+	// resolves it to an allowed Knowledge ID set before recall so unauthorized
+	// content never enters rerank or the model context.
+	FolderPath *string
 }
 
 // NewManualKnowledgeMetadata creates a new ManualKnowledgeMetadata instance.

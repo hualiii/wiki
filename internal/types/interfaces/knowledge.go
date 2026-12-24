@@ -77,6 +77,12 @@ type KnowledgeService interface {
 	// ListKnowledgeIDsByTagIDs returns document knowledge IDs carrying any of
 	// the specified KB-local tags.
 	ListKnowledgeIDsByTagIDs(ctx context.Context, tenantID uint64, kbID string, tagIDs []string) ([]string, error)
+	// ListKnowledgeIDsInFolderScopes returns the IDs of a knowledge base's
+	// entries whose folder_path falls inside any of the given scopes (each
+	// scope covers its path plus descendants). nil scopes return every ID of
+	// the knowledge base. Folder-scoped share grants resolve into this
+	// allowlist before search-target construction and recall.
+	ListKnowledgeIDsInFolderScopes(ctx context.Context, tenantID uint64, kbID string, scopes []*string) ([]string, error)
 	// ListKnowledgeByKnowledgeBaseID lists all knowledge under a knowledge base.
 	ListKnowledgeByKnowledgeBaseID(ctx context.Context, kbID string) ([]*types.Knowledge, error)
 	// ListPagedKnowledgeByKnowledgeBaseID lists all knowledge under a knowledge base
@@ -298,6 +304,17 @@ type KnowledgeRepository interface {
 		tenantID uint64,
 		kbID string,
 	) ([]*types.KnowledgeFolderCount, error)
+	// ListKnowledgeIDsInFolderScopes returns the IDs of a knowledge base's
+	// entries whose folder_path falls inside any of the given scopes (each
+	// scope covers its path plus descendants). nil scopes return every ID of
+	// the knowledge base. Retrieval scope building resolves folder-scoped
+	// share grants into this ID allowlist before recall.
+	ListKnowledgeIDsInFolderScopes(
+		ctx context.Context,
+		tenantID uint64,
+		kbID string,
+		scopes []*string,
+	) ([]string, error)
 	// UpdateKnowledgeFolderPath files the given entries under folderPath.
 	UpdateKnowledgeFolderPath(
 		ctx context.Context,

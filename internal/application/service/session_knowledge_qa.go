@@ -17,6 +17,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
 // KnowledgeQA performs knowledge base question answering with LLM summarization
@@ -494,6 +495,45 @@ func (s *sessionService) buildSearchTargets(
 		return kbTenantMap[kbID]
 	}
 
+	// folderScopesForKB resolves the caller's folder-scoped share grants on a
+	// KB directly from the share service. Session routes do not carry per-KB
+	// grants in their request context, so reading scopes from ctx would miss
+	// them; resolving here keeps Agent/RAG targets inside the granted
+	// subtrees. nil = unrestricted (own KB, whole-KB share, shared agent).
+	folderScopesForKB := func(kbID string, kbTenant uint64) []*string {
+		if s.kbShareService == nil || caller.TenantID == 0 || caller.TenantID == kbTenant {
+			return nil
+		}
+		grants, err := s.kbShareService.CheckTenantKBGrants(ctx, kbID, caller.TenantID, caller.Role)
+		if err != nil || !grants.Shared || grants.WholeKB {
+			return nil
+		}
+		scopes := make([]*string, 0, len(grants.FolderScopes))
+		for _, grantScope := range grants.FolderScopes {
+			if grantScope.Path == "" {
+				return nil
+			}
+			path := grantScope.Path
+			scopes = append(scopes, &path)
+		}
+		if len(scopes) == 0 {
+			return nil
+		}
+		return scopes
+	}
+
+	// Memoized variant: buildSearchTargets evaluates grants per knowledge
+	// row and per target; one grant query per KB is enough.
+	folderScopesCache := map[string][]*string{}
+	folderScopesCached := func(kbID string, kbTenant uint64) []*string {
+		if cached, ok := folderScopesCache[kbID]; ok {
+			return cached
+		}
+		scopes := folderScopesForKB(kbID, kbTenant)
+		folderScopesCache[kbID] = scopes
+		return scopes
+	}
+
 	if len(knowledgeBaseIDs) > 0 {
 		for _, kbID := range knowledgeBaseIDs {
 			fullKBSet[kbID] = true
@@ -501,7 +541,27 @@ func (s *sessionService) buildSearchTargets(
 			if kbTenant == 0 {
 				continue
 			}
-			if len(tagIDsByKB[kbID]) > 0 {
+		if len(tagIDsByKB[kbID]) > 0 {
+			continue
+		}
+		// Folder-scoped share grants clip the whole-KB target to the
+		// granted documents: the target downgrades to an explicit
+		// KnowledgeIDs scope so recall, rerank and the model context
+		// never see unauthorized folders.
+		if folderScopes := folderScopesCached(kbID, kbTenant); folderScopes != nil {
+				ids, idsErr := s.knowledgeService.ListKnowledgeIDsInFolderScopes(ctx, kbTenant, kbID, folderScopes)
+				if idsErr != nil {
+					return nil, fmt.Errorf("resolve granted folder documents for kb_id=%s: %w", kbID, idsErr)
+				}
+				if len(ids) == 0 {
+					continue
+				}
+				targets = append(targets, &types.SearchTarget{
+					Type:            types.SearchTargetTypeKnowledge,
+					KnowledgeBaseID: kbID,
+					TenantID:        kbTenant,
+					KnowledgeIDs:    ids,
+				})
 				continue
 			}
 			targets = append(targets, &types.SearchTarget{
@@ -534,6 +594,13 @@ func (s *sessionService) buildSearchTargets(
 			}
 			// Skip if this KB is already fully searched without a tag scope.
 			if fullKBSet[k.KnowledgeBaseID] && len(tagIDsByKB[k.KnowledgeBaseID]) == 0 {
+				continue
+			}
+			// Folder-scoped share grants: individually selected documents
+			// must still sit inside a granted subtree.
+			if scopes := folderScopesCached(k.KnowledgeBaseID, kbTenantMap[k.KnowledgeBaseID]); scopes != nil &&
+				!types.IsWithinAnyFolderScope(k.FolderPath, scopes) {
+				logger.Warnf(ctx, "Knowledge %s outside granted folder scope, excluded from search targets", k.ID)
 				continue
 			}
 			kbToKnowledgeIDs[k.KnowledgeBaseID] = append(kbToKnowledgeIDs[k.KnowledgeBaseID], k.ID)
@@ -582,6 +649,11 @@ func (s *sessionService) buildSearchTargets(
 				tagKnowledgeIDs = intersectStrings(tagKnowledgeIDs, explicitKnowledgeIDs)
 			}
 			tagKnowledgeIDs = uniqueNonEmptyStrings(tagKnowledgeIDs)
+			// Folder-scoped share grants: tag-resolved documents must also
+			// sit inside a granted subtree.
+			if scopes := folderScopesCached(kbID, kbTenant); scopes != nil && len(tagKnowledgeIDs) > 0 {
+				tagKnowledgeIDs = filterKnowledgeIDsInFolderScopes(ctx, s.knowledgeService, kbTenant, kbID, tagKnowledgeIDs, scopes)
+			}
 			if len(tagKnowledgeIDs) == 0 {
 				continue
 			}
@@ -616,6 +688,40 @@ func (s *sessionService) buildSearchTargets(
 		len(targets), len(knowledgeBaseIDs), len(targets)-len(knowledgeBaseIDs), kbTenantMap)
 
 	return targets, nil
+}
+
+// filterKnowledgeIDsInFolderScopes keeps only the IDs whose stored folder_path
+// falls inside the granted scopes. Fails closed: on lookup errors nothing
+// passes, so a transient failure cannot widen the retrieval scope.
+func filterKnowledgeIDsInFolderScopes(
+	ctx context.Context,
+	ks interfaces.KnowledgeService,
+	kbTenant uint64,
+	kbID string,
+	ids []string,
+	scopes []*string,
+) []string {
+	if len(ids) == 0 || len(scopes) == 0 {
+		return ids
+	}
+	rows, err := ks.GetKnowledgeBatch(ctx, kbTenant, ids)
+	if err != nil {
+		logger.Warnf(ctx, "Failed to verify folder scope for %d documents in kb %s; excluding all", len(ids), kbID)
+		return nil
+	}
+	covered := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row != nil && row.KnowledgeBaseID == kbID && types.IsWithinAnyFolderScope(row.FolderPath, scopes) {
+			covered[row.ID] = true
+		}
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if covered[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func mergeTagScopesByKB(scopes []types.TagScope) map[string][]string {

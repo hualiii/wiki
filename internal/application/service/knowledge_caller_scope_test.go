@@ -18,6 +18,18 @@ type callerScopeShares struct {
 	callers []uint64
 }
 
+func (s *callerScopeShares) CheckTenantKBGrants(_ context.Context, kbID string, caller uint64, _ types.TenantRole) (types.KBShareGrants, error) {
+	allowed := kbID == "onward" && caller == 2
+	if allowed {
+		return types.KBShareGrants{Shared: true, WholeKB: true, WholeKBPermission: types.OrgRoleViewer, Permission: types.OrgRoleViewer}, nil
+	}
+	return types.KBShareGrants{}, nil
+}
+
+func (s *callerScopeShares) CheckTenantKBFolderPermission(context.Context, string, uint64, types.TenantRole, string) (types.OrgMemberRole, bool, error) {
+	return types.OrgRoleViewer, false, nil
+}
+
 func (s *callerScopeShares) CheckTenantKBPermission(
 	_ context.Context,
 	kbID string,

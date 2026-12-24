@@ -70,6 +70,23 @@ func (s *downloadShareStub) CheckTenantKBPermission(
 	return s.permission, true, nil
 }
 
+// CheckTenantKBGrants mirrors this stub's whole-KB grant semantics so the
+// folder-aware resolution path (access.KBFolderGrantLookup) behaves the same
+// as the legacy KB-boundary lookup.
+func (s *downloadShareStub) CheckTenantKBGrants(ctx context.Context, kbID string, callerTenantID uint64, role types.TenantRole) (types.KBShareGrants, error) {
+	permission, shared, err := s.CheckTenantKBPermission(ctx, kbID, callerTenantID, role)
+	if err != nil || !shared {
+		return types.KBShareGrants{}, err
+	}
+	return types.KBShareGrants{Shared: true, WholeKB: true, WholeKBPermission: permission, Permission: permission}, nil
+}
+
+// CheckTenantKBFolderPermission treats every path as covered by the stub's
+// whole-KB grant.
+func (s *downloadShareStub) CheckTenantKBFolderPermission(ctx context.Context, kbID string, callerTenantID uint64, role types.TenantRole, _ string) (types.OrgMemberRole, bool, error) {
+	return s.CheckTenantKBPermission(ctx, kbID, callerTenantID, role)
+}
+
 func runBatchDownload(
 	t *testing.T,
 	svc *downloadKnowledgeStub,

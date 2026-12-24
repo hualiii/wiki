@@ -306,6 +306,12 @@ export default {
       selectOrgPlaceholder: '공유할 공유 공간을 선택해주세요',
       permission: '권한',
       permissionTip: '편집 가능한 권한을 통해 구성원은 지식베이스 콘텐츠를 수정할 수 있으며, 읽기 전용 권한은 검색 및 Q&A만 허용합니다.',
+      scopeLabel: '공유 범위',
+      scopeWhole: '전체 지식 베이스',
+      scopeFolder: '지정 폴더',
+      folderPlaceholder: '공유할 폴더 선택',
+      scopeTip: '폴더를 공유하면 하위 폴더도 함께 공유됩니다',
+      scopeWholeBadge: '전체',
       shareSuccess: '공유 완료',
       shareFailed: '공유 실패',
       unshareSuccess: '공유되지 않음',
@@ -324,6 +330,7 @@ export default {
       permissionEditable: '편집 가능',
       columns: {
         space: '공유 공간',
+        scope: '범위',
         permission: '권한',
         sharedAt: '공유 시간',
         operations: '작업'

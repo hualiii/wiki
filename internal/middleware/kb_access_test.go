@@ -52,11 +52,31 @@ func (s *stubKBShareForGuard) GetKBSourceTenant(_ context.Context, kbID string) 
 	panic("the loaded KB already carries its authoritative tenant")
 }
 
-func (s *stubKBShareForGuard) ShareKnowledgeBase(context.Context, string, string, string, uint64, types.OrgMemberRole) (*types.KnowledgeBaseShare, error) {
+func (s *stubKBShareForGuard) ShareKnowledgeBase(context.Context, string, string, string, uint64, types.OrgMemberRole, *string) (*types.KnowledgeBaseShare, error) {
 	panic("not implemented")
 }
 
-func (s *stubKBShareForGuard) UpdateSharePermission(context.Context, string, types.OrgMemberRole, string, uint64) error {
+func (s *stubKBShareForGuard) CheckTenantKBGrants(_ context.Context, kbID string, _ uint64, _ types.TenantRole) (types.KBShareGrants, error) {
+	// Folder-grant resolution is now part of the guard's normal path, so the
+	// stub answers it with whole-KB grants derived from the same maps the
+	// legacy lookup uses.
+	if s.shared[kbID] {
+		permission := s.permission[kbID]
+		return types.KBShareGrants{
+			Shared:            true,
+			WholeKB:           true,
+			WholeKBPermission: permission,
+			Permission:        permission,
+		}, nil
+	}
+	return types.KBShareGrants{}, nil
+}
+
+func (s *stubKBShareForGuard) CheckTenantKBFolderPermission(context.Context, string, uint64, types.TenantRole, string) (types.OrgMemberRole, bool, error) {
+	panic("not implemented")
+}
+
+func (s *stubKBShareForGuard) UpdateSharePermission(context.Context, string, types.OrgMemberRole, *string, bool, string, uint64) error {
 	panic("not implemented")
 }
 

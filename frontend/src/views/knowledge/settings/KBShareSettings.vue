@@ -53,6 +53,19 @@
                     <ShareToSpaceOrgSelect v-model="selectedOrgId" :organizations="availableOrganizations"
                       :loading="loadingOrgs" />
                   </div>
+                  <div class="org-upgrade-field">
+                    <label class="org-upgrade-field-label">{{ $t('organization.share.scopeLabel') }}</label>
+                    <t-radio-group v-model="scopeMode" variant="default-filled" size="medium">
+                      <t-radio-button value="whole">{{ $t('organization.share.scopeWhole') }}</t-radio-button>
+                      <t-radio-button value="folder">{{ $t('organization.share.scopeFolder') }}</t-radio-button>
+                    </t-radio-group>
+                    <t-select v-if="scopeMode === 'folder'" v-model="selectedFolderPath" size="medium" clearable
+                      filterable :placeholder="$t('organization.share.folderPlaceholder')"
+                      :loading="loadingFolders" class="share-scope-folder-select">
+                      <t-option v-for="f in folderOptions" :key="f.path" :value="f.path" :label="f.path" />
+                    </t-select>
+                    <p class="member-form-hint">{{ $t('organization.share.scopeTip') }}</p>
+                  </div>
                   <div class="org-upgrade-field org-upgrade-field--last">
                     <label class="org-upgrade-field-label">{{ $t('organization.share.permission') }}</label>
                     <t-select v-model="selectedPermission" size="medium">
@@ -114,6 +127,18 @@
               </t-tag>
             </div>
           </template>
+          <template #folder_path="{ row }">
+            <div class="share-scope-cell">
+              <t-select v-if="canShare" :value="row.folder_path ?? null" size="small" class="share-scope-select"
+                clearable :placeholder="$t('organization.share.scopeWholeBadge')" :loading="loadingFolders"
+                @change="(val: string | null) => handleUpdateScope(row, val)">
+                <t-option v-for="f in folderOptions" :key="f.path" :value="f.path" :label="f.path" />
+              </t-select>
+              <t-tag v-else size="small" variant="outline" theme="default">
+                {{ row.folder_path || $t('organization.share.scopeWholeBadge') }}
+              </t-tag>
+            </div>
+          </template>
           <template #created_at="{ row }">{{ formatShareDate(row.created_at) }}</template>
           <template #actions="{ row }">
             <div v-if="canShare" class="share-table-actions">
@@ -142,6 +167,8 @@ import { useI18n } from 'vue-i18n'
 import { useOrganizationStore } from '@/stores/organization'
 import { listKBShares } from '@/api/organization'
 import type { KnowledgeBaseShare } from '@/api/organization'
+import { listKnowledgeFolders } from '@/api/knowledge-base'
+import type { KnowledgeFolderNode } from '@/api/knowledge-base'
 import SpaceAvatar from '@/components/SpaceAvatar.vue'
 import ShareToSpaceOrgSelect from '@/components/ShareToSpaceOrgSelect.vue'
 
@@ -172,12 +199,44 @@ const shareHintPopupInnerStyle = {
 
 const loadingOrgs = ref(false)
 const loadingShares = ref(false)
+const loadingFolders = ref(false)
 const submitting = ref(false)
 const addPopupVisible = ref(false)
 const searchQuery = ref('')
 const selectedOrgId = ref('')
 const selectedPermission = ref<'viewer' | 'editor'>('viewer')
+const scopeMode = ref<'whole' | 'folder'>('whole')
+const selectedFolderPath = ref<string | null>(null)
+const folderOptions = ref<{ path: string }[]>([])
 const shares = ref<(KnowledgeBaseShare & { organization_name?: string })[]>([])
+
+/** Flatten the folder tree into share-scope options (full path labels). */
+function flattenFolderOptions(nodes: KnowledgeFolderNode[]): { path: string }[] {
+  const out: { path: string }[] = []
+  const walk = (list: KnowledgeFolderNode[]) => {
+    for (const node of list) {
+      out.push({ path: node.path })
+      if (node.children?.length) walk(node.children)
+    }
+  }
+  walk(nodes)
+  return out
+}
+
+async function loadFolderOptions() {
+  if (!props.kbId) return
+  loadingFolders.value = true
+  try {
+    const result = await listKnowledgeFolders(props.kbId)
+    const tree = (result as { data?: { folders?: KnowledgeFolderNode[] } }).data
+    folderOptions.value = flattenFolderOptions(tree?.folders || [])
+  } catch (e) {
+    console.error('Failed to load folder options:', e)
+    folderOptions.value = []
+  } finally {
+    loadingFolders.value = false
+  }
+}
 
 const availableOrganizations = computed(() => {
   const sharedOrgIds = new Set(shares.value.map(s => s.organization_id))
@@ -204,6 +263,7 @@ const filteredShares = computed(() => {
 const shareColumns = computed(() => {
   const cols = [
     { colKey: 'space', title: t('organization.share.columns.space'), ellipsis: true, minWidth: 180 },
+    { colKey: 'folder_path', title: t('organization.share.columns.scope'), width: 170 },
     { colKey: 'permission', title: t('organization.share.columns.permission'), width: 132 },
     { colKey: 'created_at', title: t('organization.share.columns.sharedAt'), width: 154 },
   ]
@@ -261,14 +321,18 @@ async function handleShare() {
 
   submitting.value = true
   try {
+    const folderPath = scopeMode.value === 'folder' ? (selectedFolderPath.value || null) : null
     const result = await orgStore.shareKnowledgeBase(props.kbId, {
       organization_id: selectedOrgId.value,
-      permission: selectedPermission.value
+      permission: selectedPermission.value,
+      folder_path: folderPath
     })
     if (result.success) {
       MessagePlugin.success(t('organization.share.shareSuccess'))
       selectedOrgId.value = ''
       selectedPermission.value = 'viewer'
+      scopeMode.value = 'whole'
+      selectedFolderPath.value = null
       addPopupVisible.value = false
       await loadShares()
     } else {
@@ -301,6 +365,30 @@ async function handleUpdatePermission(share: KnowledgeBaseShare, newPermission: 
   }
 }
 
+/** Update a share's folder scope; null clears it back to whole-KB. */
+async function handleUpdateScope(share: KnowledgeBaseShare, newScope: string | null) {
+  const current = share.folder_path ?? null
+  if (current === (newScope || null)) return
+
+  try {
+    const result = await orgStore.changeKnowledgeBaseSharePermission(props.kbId, share.id, {
+      permission: share.permission,
+      folder_path: newScope || null
+    })
+    if (result.success) {
+      MessagePlugin.success(t('organization.roleUpdated'))
+      await loadShares()
+    } else {
+      MessagePlugin.error(result.message || t('organization.roleUpdateFailed'))
+      await loadShares()
+    }
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : t('organization.roleUpdateFailed')
+    MessagePlugin.error(message)
+    await loadShares()
+  }
+}
+
 async function handleUnshare(share: KnowledgeBaseShare) {
   try {
     const result = await orgStore.unshareKnowledgeBase(
@@ -322,7 +410,7 @@ async function handleUnshare(share: KnowledgeBaseShare) {
 
 watch(() => props.kbId, async (newKbId) => {
   if (newKbId) {
-    await Promise.all([loadOrganizations(), loadShares()])
+    await Promise.all([loadOrganizations(), loadShares(), loadFolderOptions()])
   }
 }, { immediate: true })
 </script>

@@ -306,6 +306,12 @@ export default {
       selectOrgPlaceholder: '请选择要共享的共享空间',
       permission: '权限',
       permissionTip: '可编辑权限允许成员修改知识库内容，只读权限仅允许检索和问答',
+      scopeLabel: '共享范围',
+      scopeWhole: '整个知识库',
+      scopeFolder: '指定文件夹',
+      folderPlaceholder: '选择要共享的文件夹',
+      scopeTip: '共享文件夹时，该文件夹及其全部子目录一并共享',
+      scopeWholeBadge: '整库',
       shareSuccess: '已共享',
       shareFailed: '共享失败',
       unshareSuccess: '已取消共享',
@@ -324,6 +330,7 @@ export default {
       permissionEditable: '可编辑',
       columns: {
         space: '共享空间',
+        scope: '范围',
         permission: '权限',
         sharedAt: '共享时间',
         operations: '操作'

@@ -18,11 +18,11 @@ type fakeKBShareService struct {
 	allowedKBs map[string]bool
 }
 
-func (f *fakeKBShareService) ShareKnowledgeBase(context.Context, string, string, string, uint64, types.OrgMemberRole) (*types.KnowledgeBaseShare, error) {
+func (f *fakeKBShareService) ShareKnowledgeBase(context.Context, string, string, string, uint64, types.OrgMemberRole, *string) (*types.KnowledgeBaseShare, error) {
 	return nil, errors.New("not implemented")
 }
 
-func (f *fakeKBShareService) UpdateSharePermission(context.Context, string, types.OrgMemberRole, string, uint64) error {
+func (f *fakeKBShareService) UpdateSharePermission(context.Context, string, types.OrgMemberRole, *string, bool, string, uint64) error {
 	return errors.New("not implemented")
 }
 
@@ -63,6 +63,33 @@ func (f *fakeKBShareService) CheckTenantKBPermission(
 	kbID string,
 	_ uint64,
 	_ types.TenantRole,
+) (types.OrgMemberRole, bool, error) {
+	return types.OrgRoleViewer, f.allowedKBs[kbID], nil
+}
+
+// CheckTenantKBGrants models whole-KB-only shares: no folder restriction.
+func (f *fakeKBShareService) CheckTenantKBGrants(
+	_ context.Context,
+	kbID string,
+	_ uint64,
+	_ types.TenantRole,
+) (types.KBShareGrants, error) {
+	shared := f.allowedKBs[kbID]
+	return types.KBShareGrants{
+		Shared:            shared,
+		WholeKB:           shared,
+		WholeKBPermission: types.OrgRoleViewer,
+		Permission:        types.OrgRoleViewer,
+	}, nil
+}
+
+// CheckTenantKBFolderPermission mirrors the whole-KB grant on every path.
+func (f *fakeKBShareService) CheckTenantKBFolderPermission(
+	_ context.Context,
+	kbID string,
+	_ uint64,
+	_ types.TenantRole,
+	_ string,
 ) (types.OrgMemberRole, bool, error) {
 	return types.OrgRoleViewer, f.allowedKBs[kbID], nil
 }

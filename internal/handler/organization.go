@@ -1073,11 +1073,15 @@ func (h *OrganizationHandler) ShareKnowledgeBase(c *gin.Context) {
 		return
 	}
 
-	share, err := h.shareService.ShareKnowledgeBase(ctx, kbID, req.OrganizationID, userID, tenantID, req.Permission)
+	share, err := h.shareService.ShareKnowledgeBase(ctx, kbID, req.OrganizationID, userID, tenantID, req.Permission, req.FolderPath)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to share knowledge base: %v", err)
 		if errors.Is(err, service.ErrOrgRoleCannotShare) {
 			c.Error(apperrors.NewForbiddenError("Only editors and admins can share knowledge bases to this organization"))
+			return
+		}
+		if errors.Is(err, service.ErrFolderScopeNotSupported) {
+			c.Error(apperrors.NewBadRequestError("Folder-scoped shares are only supported for document knowledge bases"))
 			return
 		}
 		c.Error(apperrors.NewForbiddenError("Permission denied or invalid operation"))
@@ -1132,6 +1136,7 @@ func (h *OrganizationHandler) ListKBShares(c *gin.Context) {
 			OrganizationID:  s.OrganizationID,
 			SharedByUserID:  s.SharedByUserID,
 			SourceTenantID:  s.SourceTenantID,
+			FolderPath:      s.FolderPath,
 			Permission:      string(s.Permission),
 			CreatedAt:       s.CreatedAt,
 		}
@@ -1179,7 +1184,7 @@ func (h *OrganizationHandler) UpdateSharePermission(c *gin.Context) {
 		return
 	}
 
-	if err := h.shareService.UpdateSharePermission(ctx, shareID, req.Permission, userID, tenantID); err != nil {
+	if err := h.shareService.UpdateSharePermission(ctx, shareID, req.Permission, req.FolderPath, req.FolderPathSet, userID, tenantID); err != nil {
 		logger.Errorf(ctx, "Failed to update share permission: %v", err)
 		c.Error(apperrors.NewForbiddenError("Permission denied"))
 		return
@@ -1307,6 +1312,7 @@ func (h *OrganizationHandler) ListOrgShares(c *gin.Context) {
 			OrganizationID:  s.OrganizationID,
 			SharedByUserID:  s.SharedByUserID,
 			SourceTenantID:  s.SourceTenantID,
+			FolderPath:      s.FolderPath,
 			Permission:      string(s.Permission),
 			MyRoleInOrg:     string(myRoleInOrg),
 			MyPermission:    string(effectivePerm),

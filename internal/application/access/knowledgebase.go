@@ -33,8 +33,19 @@ type KBAccess struct {
 	Caller            types.Caller
 	EffectiveTenantID uint64
 	Permission        types.OrgMemberRole
+	// FolderScopes restricts share-derived access to folder subtrees. nil
+	// means unrestricted: owner-tenant access, whole-KB shares, shared-agent
+	// reads, and lookups that do not resolve folder grants. When non-nil,
+	// every resource entry point must additionally verify that the accessed
+	// path falls inside one of the scopes (see RequireKBFolderPermission).
+	FolderScopes []types.KBFolderScope
 	// A read resolution must not mint a write grant even for the KB owner.
 	operationPermission types.OrgMemberRole
+}
+
+// folderRestricted reports whether this grant carries a folder restriction.
+func (a *KBAccess) folderRestricted() bool {
+	return a != nil && len(a.FolderScopes) > 0
 }
 
 // Context scopes resource operations without changing the authenticated caller.
@@ -65,7 +76,7 @@ func (a *KBAccess) WithGrant(ctx context.Context) context.Context {
 	}
 	grants = append(
 		append([]kbGrant(nil), grants...),
-		kbGrant{caller: caller, kbID: a.KnowledgeBase.ID, tenantID: a.EffectiveTenantID, permission: permission},
+		kbGrant{caller: caller, kbID: a.KnowledgeBase.ID, tenantID: a.EffectiveTenantID, permission: permission, folderScopes: a.FolderScopes},
 	)
 	return context.WithValue(types.WithCaller(ctx, caller), types.KBGrantsContextKey, grants)
 }
@@ -73,6 +84,14 @@ func (a *KBAccess) WithGrant(ctx context.Context) context.Context {
 // KBShareLookup resolves organization sharing with the caller role cap.
 type KBShareLookup interface {
 	CheckTenantKBPermission(context.Context, string, uint64, types.TenantRole) (types.OrgMemberRole, bool, error)
+}
+
+// KBFolderGrantLookup is implemented by share services that can resolve the
+// caller's full grant set, preserving folder-scoped grants. Resolution falls
+// back to whole-KB semantics when a lookup implements only KBShareLookup.
+type KBFolderGrantLookup interface {
+	KBShareLookup
+	CheckTenantKBGrants(context.Context, string, uint64, types.TenantRole) (types.KBShareGrants, error)
 }
 
 // SharedAgentLookup verifies access to a particular shared agent.
@@ -118,10 +137,25 @@ func ResolveKB(ctx context.Context, request KBRequest, kb *types.KnowledgeBase, 
 		return grant(types.OrgRoleAdmin)
 	}
 	if shares != nil {
-		permissions := NewKBSharePermissions(ctx, shares, request.Caller.TenantID, request.Caller.Role)
-		permission, shared, err := permissions.Permission(kb.ID)
-		if err == nil && shared && permission.HasPermission(required) {
-			return grant(permission)
+		// Folder-aware lookups resolve the full grant set in one pass; the
+		// grant keeps the folder restriction so resource entry points can
+		// enforce it. Older lookups only answer the KB-boundary question.
+		if folderLookup, ok := shares.(KBFolderGrantLookup); ok {
+			grants, err := folderLookup.CheckTenantKBGrants(ctx, kb.ID, request.Caller.TenantID, request.Caller.Role)
+			if err == nil && grants.Shared && grants.Permission.HasPermission(required) {
+				result, grantErr := grant(grants.Permission)
+				if grantErr != nil {
+					return nil, grantErr
+				}
+				result.FolderScopes = grants.FolderScopes
+				return result, nil
+			}
+		} else {
+			permissions := NewKBSharePermissions(ctx, shares, request.Caller.TenantID, request.Caller.Role)
+			permission, shared, err := permissions.Permission(kb.ID)
+			if err == nil && shared && permission.HasPermission(required) {
+				return grant(permission)
+			}
 		}
 	}
 	if required != types.OrgRoleViewer || agents == nil {

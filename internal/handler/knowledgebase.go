@@ -214,6 +214,8 @@ func sharedKBRow(
 		"permission":       info.Permission,
 		"source_tenant_id": info.SourceTenantID,
 		"shared_at":        info.SharedAt,
+		// Granted folder subtrees (folder-scoped shares); nil = whole KB.
+		"folder_scopes": info.FolderScopes,
 	}
 	for k, v := range extras {
 		row[k] = v

@@ -516,6 +516,12 @@ export default {
       selectOrgPlaceholder: '共有先の共有スペースを選択',
       permission: '権限',
       permissionTip: '編集可能な権限ではメンバーがナレッジベースの内容を変更できます。読み取り専用の権限では検索と質問応答のみ行えます',
+      scopeLabel: '共有範囲',
+      scopeWhole: 'ナレッジベース全体',
+      scopeFolder: '指定フォルダー',
+      folderPlaceholder: '共有するフォルダーを選択',
+      scopeTip: 'フォルダーを共有すると、そのすべてのサブフォルダーも含まれます',
+      scopeWholeBadge: '全体',
       shareSuccess: 'ナレッジベースを共有しました',
       shareFailed: '共有に失敗しました',
       unshareSuccess: '共有を解除しました',
@@ -529,6 +535,7 @@ export default {
       unshareAction: '共有を解除',
       columns: {
         space: '共有スペース',
+        scope: '範囲',
         permission: '権限',
         sharedAt: '共有日',
         operations: '操作'

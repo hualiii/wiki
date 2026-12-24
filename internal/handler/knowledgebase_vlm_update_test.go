@@ -43,6 +43,23 @@ func (s *vlmUpdateShareStub) CheckTenantKBPermission(
 	return s.permission, true, nil
 }
 
+// CheckTenantKBGrants mirrors this stub's whole-KB grant semantics so the
+// folder-aware resolution path (access.KBFolderGrantLookup) behaves the same
+// as the legacy KB-boundary lookup.
+func (s *vlmUpdateShareStub) CheckTenantKBGrants(ctx context.Context, kbID string, callerTenantID uint64, role types.TenantRole) (types.KBShareGrants, error) {
+	permission, shared, err := s.CheckTenantKBPermission(ctx, kbID, callerTenantID, role)
+	if err != nil || !shared {
+		return types.KBShareGrants{}, err
+	}
+	return types.KBShareGrants{Shared: true, WholeKB: true, WholeKBPermission: permission, Permission: permission}, nil
+}
+
+// CheckTenantKBFolderPermission treats every path as covered by the stub's
+// whole-KB grant.
+func (s *vlmUpdateShareStub) CheckTenantKBFolderPermission(ctx context.Context, kbID string, callerTenantID uint64, role types.TenantRole, _ string) (types.OrgMemberRole, bool, error) {
+	return s.CheckTenantKBPermission(ctx, kbID, callerTenantID, role)
+}
+
 // PUT /knowledge-bases/:id admits share editors through KBAccessWrite, but the
 // VLM model is a KB setting: like PUT /initialization/config, only the owner
 // workspace or an admin share may change it.

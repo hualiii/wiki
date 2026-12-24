@@ -92,7 +92,7 @@ func TestUpdateSharePermissionRejectsOrgAdminEscalation(t *testing.T) {
 	svc := &kbShareService{shareRepo: repo, orgRepo: shareMgmtOrgRepo{}}
 
 	ctx := shareMgmtCtx(types.TenantRoleAdmin)
-	err := svc.UpdateSharePermission(ctx, "share-1", types.OrgRoleEditor, "org-admin", 20)
+	err := svc.UpdateSharePermission(ctx, "share-1", types.OrgRoleEditor, nil, false, "org-admin", 20)
 	require.ErrorIs(t, err, ErrSharePermissionDenied)
 	require.False(t, repo.updated)
 }
