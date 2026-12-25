@@ -43,6 +43,11 @@ type AuthHandler struct {
 	tenantService    interfaces.TenantService
 	configInfo       *config.Config
 	systemSettingSvc interfaces.SystemSettingService
+	// dingtalkProvider performs the server-side DingTalk identity chain
+	// (authCode exchange + enterprise-scoped profile). Stateless; secrets
+	// come from config per call. Interface so tests can stub identity
+	// resolution without hitting DingTalk.
+	dingtalkProvider dingTalkIdentityProvider
 	// invitationSvc is required for the share-link registration path
 	// (POST /auth/register-by-invite). When nil — e.g. legacy test
 	// fixtures — the share-link endpoints respond 503 rather than
@@ -82,6 +87,7 @@ func NewAuthHandler(configInfo *config.Config,
 		userService:      userService,
 		tenantService:    tenantService,
 		systemSettingSvc: systemSettingSvc,
+		dingtalkProvider: service.NewDingTalkIdentityProvider(),
 		invitationSvc:    invitationSvc,
 	}
 }

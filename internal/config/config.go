@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +27,7 @@ type Config struct {
 	Auth            *AuthConfig            `yaml:"auth"             json:"auth"`
 	Audit           *AuditConfig           `yaml:"audit"            json:"audit"`
 	OIDCAuth        *OIDCAuthConfig        `yaml:"oidc_auth"        json:"oidc_auth"`
+	DingTalkAuth    *DingTalkAuthConfig    `yaml:"dingtalk_auth"    json:"dingtalk_auth"`
 	Models          []ModelConfig          `yaml:"models"           json:"models"`
 	VectorDatabase  *VectorDatabaseConfig  `yaml:"vector_database"  json:"vector_database"`
 	DocReader       *DocReaderConfig       `yaml:"docreader"        json:"docreader"`
@@ -404,6 +407,50 @@ type OIDCAuthConfig struct {
 	UserInfoMapping       *OIDCUserInfoMapping `yaml:"user_info_mapping"      json:"user_info_mapping"`
 }
 
+// DingTalkAuthConfig configures the DingTalk enterprise internal app
+// (企业内部应用) scan/password login. DingTalk's OAuth2 is NOT OIDC
+// compatible (JSON-bodied token exchange, authCode callback parameter, no
+// id_token/JWKS), so it gets its own provider adapter; this config only
+// carries the credentials and the externally-visible knobs.
+//
+// Authorization endpoints are NOT operator-configurable on purpose: they are
+// compiled-in constants validated against DingTalk's current official docs,
+// so a misconfigured environment variable can never point the code exchange
+// at an arbitrary host (SSRF).
+//
+// Identity mapping: WeKnora matches the DingTalk identity to a local account
+// by the enterprise email. Operators must ensure DingTalk directory entries
+// carry an email (org email preferred) — a login without a resolvable email
+// is rejected rather than auto-provisioned with a synthetic address.
+type DingTalkAuthConfig struct {
+	// Enable turns the /auth/dingtalk/* login surface on.
+	Enable bool `yaml:"enable" json:"enable"`
+	// CorpID is the enterprise's dingxxxxxxxx CorpId. The enterprise
+	// internal app is bound to exactly one corp; login enforcement is the
+	// corp-directory lookup (a unionId that does not resolve inside the
+	// app's corp is rejected). This field is informational for operators
+	// to cross-check the app binding, and is never exposed to the SPA.
+	CorpID string `yaml:"corp_id" json:"-"`
+	// AppKey is the DingTalk app's ClientId (formerly AppKey).
+	AppKey string `yaml:"app_key" json:"-"`
+	// AppSecret is the DingTalk app's ClientSecret (formerly AppSecret).
+	// Server-side only; never serialised.
+	AppSecret string `yaml:"app_secret" json:"-"`
+	// RedirectURL is the callback registered in the DingTalk console,
+	// e.g. https://weknora.example.com/api/v1/auth/dingtalk/callback.
+	// Empty derives it from the request origin (or frontend_base_url),
+	// which must match the console registration.
+	RedirectURL string `yaml:"redirect_url" json:"-"`
+	// DisplayName is the button label shown on the login page.
+	DisplayName string `yaml:"display_name" json:"display_name"`
+}
+
+// IsEnabled reports whether the DingTalk login surface should be exposed.
+// A nil section means disabled.
+func (c *DingTalkAuthConfig) IsEnabled() bool {
+	return c != nil && c.Enable
+}
+
 // PromptTemplateI18n holds localized name and description for a prompt template.
 type PromptTemplateI18n struct {
 	Name        string `yaml:"name"        json:"name"`
@@ -674,6 +721,7 @@ func LoadConfig() (*Config, error) {
 
 	// Validate configuration values
 	applyOIDCEnvOverrides(&cfg)
+	applyDingTalkEnvOverrides(&cfg)
 	applyAgentEnvOverrides(&cfg)
 	applyKnowledgeBaseEnvOverrides(&cfg)
 	applyNetworkEnvOverrides()
@@ -720,6 +768,20 @@ func ValidateConfig(cfg *Config) error {
 		if strings.TrimSpace(cfg.OIDCAuth.DiscoveryURL) == "" &&
 			(strings.TrimSpace(cfg.OIDCAuth.AuthorizationEndpoint) == "" || strings.TrimSpace(cfg.OIDCAuth.TokenEndpoint) == "") {
 			errs = append(errs, "oidc_auth.discovery_url or both oidc_auth.authorization_endpoint and oidc_auth.token_endpoint are required when OIDC is enabled")
+		}
+	}
+
+	if cfg.DingTalkAuth != nil && cfg.DingTalkAuth.Enable {
+		if strings.TrimSpace(cfg.DingTalkAuth.AppKey) == "" {
+			errs = append(errs, "dingtalk_auth.app_key is required when DingTalk login is enabled")
+		}
+		if strings.TrimSpace(cfg.DingTalkAuth.AppSecret) == "" {
+			errs = append(errs, "dingtalk_auth.app_secret is required when DingTalk login is enabled")
+		}
+		if strings.TrimSpace(cfg.DingTalkAuth.RedirectURL) != "" {
+			if err := validatePublicHTTPSEndpoint(cfg.DingTalkAuth.RedirectURL); err != nil {
+				errs = append(errs, fmt.Sprintf("dingtalk_auth.redirect_url: %v", err))
+			}
 		}
 	}
 
@@ -849,6 +911,65 @@ func applyOIDCEnvOverrides(cfg *Config) {
 	if cfg.OIDCAuth.DiscoveryURL == "" && cfg.OIDCAuth.IssuerURL != "" {
 		cfg.OIDCAuth.DiscoveryURL = strings.TrimRight(cfg.OIDCAuth.IssuerURL, "/") + "/.well-known/openid-configuration"
 	}
+}
+
+// applyDingTalkEnvOverrides fills in DingTalk login defaults and applies the
+// env-var overrides operators use to enable the integration without editing
+// config.yaml. Mirrors the OIDC section's override style.
+func applyDingTalkEnvOverrides(cfg *Config) {
+	if cfg.DingTalkAuth == nil {
+		cfg.DingTalkAuth = &DingTalkAuthConfig{}
+	}
+	d := cfg.DingTalkAuth
+
+	if value := strings.TrimSpace(os.Getenv("DINGTALK_AUTH_ENABLE")); value != "" {
+		d.Enable = strings.EqualFold(value, "true")
+	}
+	if value := strings.TrimSpace(os.Getenv("DINGTALK_CORP_ID")); value != "" {
+		d.CorpID = value
+	}
+	if value := strings.TrimSpace(os.Getenv("DINGTALK_APP_KEY")); value != "" {
+		d.AppKey = value
+	}
+	if value := strings.TrimSpace(os.Getenv("DINGTALK_APP_SECRET")); value != "" {
+		d.AppSecret = value
+	}
+	if value := strings.TrimSpace(os.Getenv("DINGTALK_REDIRECT_URL")); value != "" {
+		d.RedirectURL = value
+	}
+	if value := strings.TrimSpace(os.Getenv("DINGTALK_DISPLAY_NAME")); value != "" {
+		d.DisplayName = value
+	}
+
+	if strings.TrimSpace(d.DisplayName) == "" {
+		d.DisplayName = "钉钉登录"
+	}
+}
+
+// validatePublicHTTPSEndpoint checks that a callback URL is a well-formed
+// http(s) URL with a public, non-loopback host. The DingTalk callback is
+// registered in the DingTalk console, so a bad value fails at startup —
+// not on the first user login.
+func validatePublicHTTPSEndpoint(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("scheme %q is not allowed (only http/https)", parsed.Scheme)
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return fmt.Errorf("URL has no hostname")
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) {
+		return fmt.Errorf("host %q must be a public address", host)
+	}
+	if host == "localhost" {
+		return fmt.Errorf("host %q must be a public address", host)
+	}
+	return nil
 }
 
 func applyKnowledgeBaseEnvOverrides(cfg *Config) {

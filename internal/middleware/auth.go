@@ -51,6 +51,13 @@ var noAuthAPI = map[string][]string{
 	"/api/v1/auth/oidc/url":           {"GET"},
 	"/api/v1/auth/oidc/start":         {"GET"},
 	"/api/v1/auth/oidc/callback":      {"GET"},
+	// 钉钉企业内部应用登录：登录页只带浏览器跳转即可发起（start），钉钉
+	// 授权后由钉钉服务器回调（callback），config 供前端读取启用状态。三者
+	// 都无需 WeKnora 会话——身份由签名 state + 一次性 Cookie 绑定校验，
+	// 与 OIDC 路由同机制，且 start/callback 已按 IP 限流。
+	"/api/v1/auth/dingtalk/config":   {"GET"},
+	"/api/v1/auth/dingtalk/start":    {"GET"},
+	"/api/v1/auth/dingtalk/callback": {"GET"},
 	// MCP OAuth provider redirect: the third-party authorization server
 	// redirects the browser here without a WeKnora bearer token. The request
 	// is authenticated by the opaque, single-use `state` parameter instead.

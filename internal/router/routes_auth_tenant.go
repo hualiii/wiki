@@ -254,6 +254,12 @@ func RegisterAuthRoutes(
 	r.GET("/auth/oidc/callback", handler.OIDCRedirectCallback)
 	// /auth/oidc/start：直连 302 跳转到 OIDC 提供方，供前端无法走 JS 拉取 URL 的场景直接发起登录
 	r.GET("/auth/oidc/start", handler.OIDCStart)
+	// 钉钉企业内部应用登录。start/callback 是无认证的公共端点且回调里
+	// 会消耗钉钉授权码，与 register-by-invite 一样按 IP 限流，抑制重放
+	// 与爆破流量；config 只是读启用状态，无需限流。
+	r.GET("/auth/dingtalk/config", handler.GetDingTalkConfig)
+	r.GET("/auth/dingtalk/start", publicAuthRL, handler.DingTalkStart)
+	r.GET("/auth/dingtalk/callback", publicAuthRL, handler.DingTalkRedirectCallback)
 	r.POST("/auth/refresh", handler.RefreshToken)
 	r.GET("/auth/validate", handler.ValidateToken)
 	r.POST("/auth/logout", handler.Logout)

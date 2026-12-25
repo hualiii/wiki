@@ -114,3 +114,31 @@ extract:
 tenant:
   # Enable cross-tenant access (can be enabled for intranet environments)
   enable_cross_tenant_access: false
+
+# DingTalk enterprise internal app login (钉钉企业内部应用登录).
+# Disabled by default; enable to replace the login page's auth area with a
+# single DingTalk button. Password login / registration APIs remain active.
+# 钉钉企业内部应用登录（当前已启用，凭证为占位值，替换为真实 AppKey/AppSecret 后才能完成真实登录）
+dingtalk_auth:
+  enable: true
+  # 应用绑定的企业 CorpId（dingxxxxxxxx），开放平台应用信息页可查。
+  # 信息性字段：企业校验由服务端通讯录目录查询强制执行，留空不影响登录。
+  corp_id: ""
+  # 钉钉开发者后台的应用凭证：Client ID（原 AppKey）/ Client Secret（原 AppSecret）。
+  # 注意：config.yaml 是 git 跟踪文件，提交/推送到公开仓库前请改回
+  # "${DINGTALK_APP_KEY}" / "${DINGTALK_APP_SECRET}" 并把真实值放到启动环境变量。
+  app_key: "dingxc94ccbngxaz7ymw"
+  app_secret: "9yLiTrghWPJyqynjDoGj97wnY5dZhSc8wPrLayBzGWbhFtfQLlUbpDrB3oQeMOya"
+  # 钉钉后台登记的回调地址，须完全一致；留空则按 frontend_base_url / 请求来源推导。
+  # redirect_url: "https://weknora.example.com/api/v1/auth/dingtalk/callback"
+  # 登录页按钮文案。
+  display_name: "钉钉登录"
+#
+# Environment variables: DINGTALK_AUTH_ENABLE / DINGTALK_CORP_ID /
+# DINGTALK_APP_KEY / DINGTALK_APP_SECRET / DINGTALK_REDIRECT_URL /
+# DINGTALK_DISPLAY_NAME.
+# Console requirements: enable 网页登录授权 (PC), register the callback
+# URL, grant 通讯录个人信息读权限 (Contact.User.Read) plus 成员信息读权限
+# so the enterprise lookup works, and fill in the enterprise email (企业邮箱)
+# for every account that should log in — accounts without a resolvable
+# enterprise email are rejected because WeKnora matches identities by email.

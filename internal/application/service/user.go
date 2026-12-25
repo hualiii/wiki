@@ -575,17 +575,47 @@ func (s *userService) LoginWithOIDC(
 		return nil, errors.New("OIDC provider did not return email")
 	}
 
+	return s.loginWithExternalUser(ctx, userInfo, provisioning)
+}
+
+// LoginWithDingTalk completes login for a trusted DingTalk identity. The
+// caller (the dingtalk callback handler) must have already exchanged the
+// auth code server-side, verified the enterprise binding and resolved the
+// controlled enterprise email via the DingTalkIdentityProvider. Like
+// LoginWithOIDC this only matches/provisions the local account and issues
+// WeKnora tokens; DingTalk access tokens never become WeKnora credentials.
+// provisioning is the default tenant mode for a newly auto-created user,
+// resolved by the caller from auth.default_tenant_mode.
+func (s *userService) LoginWithDingTalk(
+	ctx context.Context, info *types.OIDCUserInfo, provisioning types.TenantProvisioningMode,
+) (*types.OIDCCallbackResponse, error) {
+	if info == nil || strings.TrimSpace(info.Email) == "" {
+		return nil, errors.New("dingtalk identity with a verified email is required")
+	}
+	return s.loginWithExternalUser(ctx, info, provisioning)
+}
+
+// loginWithExternalUser matches a trusted third-party identity (OIDC or
+// DingTalk) to a local account and issues local tokens. Email is the only
+// identity mapping available — WeKnora keeps no persistent third-party
+// subject table — so provisioning reuses the OIDC auto-account path with a
+// random password the user never sees. Shared by both external providers so
+// neither duplicates the provisioning business logic.
+func (s *userService) loginWithExternalUser(
+	ctx context.Context,
+	userInfo *types.OIDCUserInfo,
+	provisioning types.TenantProvisioningMode,
+) (*types.OIDCCallbackResponse, error) {
 	user, err := s.userRepo.GetUserByEmail(ctx, userInfo.Email)
 	if err != nil && !isUserLookupNotFound(err) {
 		return nil, fmt.Errorf("failed to query user by email: %w", err)
 	}
 	isNewUser := false
 	if isUserLookupNotFound(err) || user == nil {
-		user, err = s.provisionOIDCUser(ctx, userInfo, provisioning)
+		user, isNewUser, err = s.provisionExternalUser(ctx, userInfo, provisioning)
 		if err != nil {
 			return nil, err
 		}
-		isNewUser = true
 	}
 
 	if !user.IsActive {
@@ -600,14 +630,14 @@ func (s *userService) LoginWithOIDC(
 		return nil, fmt.Errorf("failed to generate local tokens: %w", err)
 	}
 
-	// 拉取 tenant + memberships，让 OIDC 登录的返回结构与本地登录一致，
-	// 前端无须为 OIDC 单独走一次 /auth/me 才能拿到角色。
+	// 拉取 tenant + memberships，让第三方登录的返回结构与本地登录一致，
+	// 前端无须为外部登录单独走一次 /auth/me 才能拿到角色。
 	var tenant *types.Tenant
 	if resolvedTenantID > 0 {
 		if t, terr := s.tenantService.GetTenantByID(ctx, resolvedTenantID); terr == nil {
 			tenant = t
 		} else {
-			logger.Warnf(ctx, "OIDC login: failed to load tenant %d for user %s: %v",
+			logger.Warnf(ctx, "external login: failed to load tenant %d for user %s: %v",
 				resolvedTenantID, user.ID, terr)
 		}
 	}
@@ -623,6 +653,35 @@ func (s *userService) LoginWithOIDC(
 		RefreshToken: refreshToken,
 		IsNewUser:    isNewUser,
 	}, nil
+}
+
+// provisionExternalUser auto-creates a local account for a first-time
+// external login and reports whether a new row was created. On a
+// concurrent-first-login unique-key conflict it re-queries by email and
+// reuses the winner's account instead of surfacing a duplicate error
+// (design §5.3).
+func (s *userService) provisionExternalUser(
+	ctx context.Context,
+	info *types.OIDCUserInfo,
+	provisioning types.TenantProvisioningMode,
+) (*types.User, bool, error) {
+	user, err := s.provisionOIDCUser(ctx, info, provisioning)
+	if err == nil {
+		return user, true, nil
+	}
+	if !errors.Is(err, ErrUserEmailExists) {
+		return nil, false, err
+	}
+
+	// A concurrent login for the same new identity created the account
+	// between our lookup and our insert. Reuse the winner's row.
+	logger.Warnf(ctx, "external login: concurrent provisioning race for email %s, reusing existing account",
+		secutils.SanitizeForLog(info.Email))
+	user, lookupErr := s.userRepo.GetUserByEmail(ctx, info.Email)
+	if lookupErr != nil || user == nil {
+		return nil, false, fmt.Errorf("failed to auto-provision external user: %w", err)
+	}
+	return user, false, nil
 }
 
 // GetUserByID gets a user by ID

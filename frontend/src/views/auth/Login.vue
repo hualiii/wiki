@@ -174,7 +174,7 @@
 
     <!-- Right Form Section -->
     <div class="form-section">
-      <div class="form-panel">
+      <div class="form-panel" :class="{ 'form-panel--lifted': dingtalkEnabled }">
         <!-- Login Card -->
         <div class="form-card" v-if="!isRegisterMode">
           <!-- 登录已有账号时保留邀请上下文。 -->
@@ -193,13 +193,25 @@
             {{ inviteLookupError }}
           </div>
           <div class="form-header">
-            <h2 class="form-title">{{ $t('auth.login') }}</h2>
-            <p class="form-welcome">{{ $t('auth.subtitle') }}</p>
-            <p v-if="registrationEnabled" class="form-hint">{{ $t('auth.loginHint') }}</p>
+            <h2 class="form-title">{{ dingtalkEnabled ? $t('auth.dingtalkTitle') : $t('auth.login') }}</h2>
+            <p class="form-welcome">{{ dingtalkEnabled ? $t('auth.dingtalkSubtitle') : $t('auth.subtitle') }}</p>
+            <p v-if="!dingtalkEnabled && registrationEnabled" class="form-hint">{{ $t('auth.loginHint') }}</p>
           </div>
 
           <div class="form-content">
-            <t-form ref="formRef" :data="formData" :rules="formRules" @submit="handleLogin" layout="vertical"
+            <!-- 钉钉企业登录模式：认证区域只展示钉钉登录按钮。
+                 密码登录/注册表单的条件渲染保留（dingtalkEnabled=false 时恢复），
+                 handleLogin/handleRegister 及相关 API 封装一律不删除。 -->
+            <div v-if="dingtalkEnabled" class="dingtalk-panel">
+              <t-button theme="default" size="large" block :loading="dingtalkLoading" class="dingtalk-button"
+                @click="handleDingTalkLogin">
+                {{ dingtalkLoading ? $t('auth.redirectingToDingTalk') : dingtalkLoginText }}
+              </t-button>
+              <p class="dingtalk-panel__hint">{{ $t('auth.dingtalkRestricted') }}</p>
+            </div>
+
+            <template v-else>
+              <t-form ref="formRef" :data="formData" :rules="formRules" @submit="handleLogin" layout="vertical"
               label-align="top">
               <t-form-item :label="$t('auth.email')" name="email">
                 <t-input v-model="formData.email" :placeholder="$t('auth.emailPlaceholder')" type="text"
@@ -233,7 +245,8 @@
                 class="oidc-button" @click="handleOIDCLogin">
                 {{ oidcLoading ? $t('auth.redirectingToOIDC') : oidcLoginText }}
               </t-button>
-            </t-form>
+              </t-form>
+            </template>
 
             <!-- Features list -->
             <div class="login-features">
@@ -253,8 +266,10 @@
           </div>
         </div>
 
-        <!-- Registration must be allowed for this mode and invitation. -->
-        <div class="form-card" v-if="isRegisterMode && registrationEnabled">
+        <!-- Registration must be allowed for this mode and invitation.
+             In DingTalk-only mode the register surface stays hidden
+             (code preserved for when the integration is disabled). -->
+        <div class="form-card" v-if="isRegisterMode && registrationEnabled && !dingtalkEnabled">
           <!-- Share-link banner: shown only when ?token= resolved to a
                real invitation row. Sits above the form header so the
                invitee instantly sees who invited them and into which
@@ -354,6 +369,8 @@ import {
   register,
   getOIDCAuthorizationURL,
   getOIDCConfig,
+  getDingTalkConfig,
+  dingTalkLoginStartURL,
   autoSetup,
   getAuthConfig,
   userInfoFromApi,
@@ -416,6 +433,10 @@ const isRegisterMode = ref(false)
 const showLanguageMenu = ref(false)
 const oidcEnabled = ref(false)
 const oidcProviderName = ref('')
+// 钉钉企业登录。启用时认证区域只保留钉钉按钮（密码登录/注册 UI 隐藏但代码保留）。
+const dingtalkLoading = ref(false)
+const dingtalkEnabled = ref(false)
+const dingtalkProviderName = ref('')
 // Wait for configuration before showing a registration entry.
 const registrationMode = ref('')
 const registrationEnabled = computed(() => canRegister(registrationMode.value, !!inviteLookup.value))
@@ -447,6 +468,12 @@ const oidcLoginText = computed(() => {
     return t('auth.oidcLoginWithProvider', { provider: oidcProviderName.value })
   }
   return t('auth.oidcLogin')
+})
+const dingtalkLoginText = computed(() => {
+  if (dingtalkProviderName.value) {
+    return dingtalkProviderName.value
+  }
+  return t('auth.dingtalkLogin')
 })
 const currentLangOption = computed(() => languageOptions.find(l => l.value === currentLanguage.value))
 
@@ -618,6 +645,19 @@ const loadOIDCConfig = async () => {
   }
 }
 
+// 钉钉登录启用时登录页只展示钉钉入口；接口失败一律按未启用处理，避免
+// 误展示一个点了没反应的按钮。
+const loadDingTalkConfig = async () => {
+  try {
+    const response = await getDingTalkConfig()
+    dingtalkEnabled.value = !!response.success && !!response.enabled
+    dingtalkProviderName.value = response.provider_display_name || ''
+  } catch {
+    dingtalkEnabled.value = false
+    dingtalkProviderName.value = ''
+  }
+}
+
 // Registration stays hidden if configuration cannot be loaded.
 const loadAuthConfig = async () => {
   try {
@@ -651,6 +691,24 @@ const handleOIDCLogin = async () => {
     MessagePlugin.error(error.message || t('auth.oidcLoginFailed'))
   } finally {
     oidcLoading.value = false
+  }
+}
+
+// 发起钉钉登录：整页跳转后端 /auth/dingtalk/start（签名 state + Cookie 绑定
+// 都由后端完成），回调后 App.vue 的 oidc_result 通用处理负责落库并跳转。
+const handleDingTalkLogin = () => {
+  try {
+    dingtalkLoading.value = true
+    // 跳转钉钉会丢失 URL 中的邀请 token，与 OIDC 一样暂存到 sessionStorage，
+    // 回调成功后由 App.vue 兑换。
+    if (inviteToken.value) {
+      sessionStorage.setItem('weknora_pending_invite_token', inviteToken.value)
+    }
+    window.location.href = dingTalkLoginStartURL()
+  } catch (error: any) {
+    console.error('钉钉登录跳转失败:', error)
+    MessagePlugin.error(error.message || t('auth.dingtalkLoginFailed'))
+    dingtalkLoading.value = false
   }
 }
 
@@ -787,12 +845,14 @@ onMounted(async () => {
       } else {
         inviteLookupError.value = resp.message || t('inviteRegister.invalidBody')
         loadOIDCConfig()
+        loadDingTalkConfig()
         loadAuthConfig()
         return
       }
     } catch {
       inviteLookupError.value = t('inviteRegister.invalidBody')
       loadOIDCConfig()
+      loadDingTalkConfig()
       loadAuthConfig()
       return
     } finally {
@@ -809,6 +869,7 @@ onMounted(async () => {
     await loadAuthConfig()
     isRegisterMode.value = registrationEnabled.value
     loadOIDCConfig()
+    loadDingTalkConfig()
     return
   }
 
@@ -830,6 +891,7 @@ onMounted(async () => {
   }
 
   loadOIDCConfig()
+  loadDingTalkConfig()
   loadAuthConfig()
 })
 </script>
@@ -1194,6 +1256,17 @@ onMounted(async () => {
   margin-bottom: 60px;
   position: relative;
   z-index: 2;
+
+  // 钉钉模式下认证卡片只有标题+一个按钮，比密码表单矮很多，底对齐后
+  // 整体显得下沉；抬高使其在视口中更接近视觉居中。窄屏（卡片改顶部
+  // 堆叠布局）恢复默认间距。
+  &--lifted {
+    margin-bottom: 150px;
+
+    @media (max-width: 1024px) {
+      margin-bottom: 60px;
+    }
+  }
 }
 
 .header-logo {
@@ -1569,6 +1642,30 @@ onMounted(async () => {
   border-radius: var(--app-radius-md);
   font-size: var(--app-text-lg);
   font-weight: 500;
+}
+
+// 钉钉企业登录面板：钉钉启用时认证区域的唯一入口。
+// 官方钉钉 Logo 为受商标保护的资源，这里不放自绘图标，仅展示
+// 后端配置的按钮文案（dingtalk_auth.display_name）。
+.dingtalk-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  .dingtalk-button {
+    height: 46px;
+    border-radius: var(--app-radius-md);
+    font-size: var(--app-text-lg);
+    font-weight: 500;
+    margin-top: 24px;
+  }
+
+  .dingtalk-panel__hint {
+    margin-top: 16px;
+    font-size: var(--app-text-sm);
+    color: var(--td-text-color-placeholder);
+    text-align: center;
+  }
 }
 
 .form-footer {

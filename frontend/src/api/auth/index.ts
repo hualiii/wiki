@@ -1,4 +1,5 @@
 import { post, get, put } from '@/utils/request'
+import { getApiBaseUrl } from '@/utils/api-base'
 import i18n from '@/i18n'
 
 const t = (key: string) => i18n.global.t(key)
@@ -255,6 +256,30 @@ export async function getOIDCConfig(): Promise<OIDCConfigResponse> {
       message: error.message || t('error.auth.loginFailed')
     }
   }
+}
+
+// 钉钉登录配置响应复用 OIDCConfigResponse 的形状：
+// { success, enabled, provider_display_name }，provider_display_name
+// 是后端配置的按钮文案（如「钉钉登录」）。
+export async function getDingTalkConfig(): Promise<OIDCConfigResponse> {
+  try {
+    const response = await get('/api/v1/auth/dingtalk/config')
+    return response as unknown as OIDCConfigResponse
+  } catch (error: any) {
+    return {
+      success: false,
+      enabled: false,
+      message: error.message || t('error.auth.loginFailed')
+    }
+  }
+}
+
+/**
+ * 发起钉钉登录：整页跳转到后端 /auth/dingtalk/start，
+ * 由后端签名 state、写 HttpOnly Cookie 并 302 到钉钉授权页。
+ */
+export function dingTalkLoginStartURL(): string {
+  return `${getApiBaseUrl()}/api/v1/auth/dingtalk/start`
 }
 
 /**

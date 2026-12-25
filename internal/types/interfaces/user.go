@@ -21,6 +21,17 @@ type UserService interface {
 		ctx context.Context, code, redirectURI string,
 		provisioning types.TenantProvisioningMode, codeVerifier string,
 	) (*types.OIDCCallbackResponse, error)
+	// LoginWithDingTalk completes login for a trusted DingTalk identity.
+	// The caller (dingtalk callback handler) must already have exchanged
+	// the auth code server-side and validated the enterprise scope via the
+	// DingTalkIdentityProvider; this method matches/provisions the local
+	// account (by the controlled enterprise email) and issues WeKnora
+	// tokens. provisioning is the default tenant mode for a newly
+	// auto-created user (resolved by the caller from
+	// auth.default_tenant_mode).
+	LoginWithDingTalk(
+		ctx context.Context, info *types.OIDCUserInfo, provisioning types.TenantProvisioningMode,
+	) (*types.OIDCCallbackResponse, error)
 	// GetUserByID gets a user by ID
 	GetUserByID(ctx context.Context, id string) (*types.User, error)
 	// GetUsersByIDs batch-fetches users by id, returning a map keyed by
