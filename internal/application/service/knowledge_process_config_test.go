@@ -110,7 +110,7 @@ func TestKnowledgeBaseChunkSizeBounds(t *testing.T) {
 	})
 	require.NoError(t, err)
 	cfg := &types.KnowledgeBaseConfig{ChunkingConfig: types.ChunkingConfig{ChunkSize: 10001}}
-	_, err = svc.UpdateKnowledgeBase(ctx, kb.ID, "改名", "", cfg, nil)
+	_, err = svc.UpdateKnowledgeBase(ctx, kb.ID, "改名", "", cfg, nil, nil)
 	requireChunkSizeError(t, err)
 	require.Equal(t, "手册", repo.rows[kb.ID].Name)
 	require.Equal(t, 100, repo.rows[kb.ID].ChunkingConfig.ChunkSize)
@@ -126,7 +126,7 @@ func TestStoredChunkSizeBoundsAtIngestion(t *testing.T) {
 	repo.rows["kb"] = &types.KnowledgeBase{ID: "kb", TenantID: 1, ChunkingConfig: legacy}
 	kb, err := svc.UpdateKnowledgeBase(ctxWithTenant(1), "kb", "改名", "", &types.KnowledgeBaseConfig{
 		ChunkingConfig: legacy,
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	eff, err := ApplyKnowledgeProcessOverrides(t.Context(), kb, &types.Knowledge{}, &types.KnowledgeProcessOverrides{
 		SummaryEnabled: processConfigBoolPtr(false),

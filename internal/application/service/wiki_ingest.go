@@ -766,6 +766,10 @@ func enqueueWikiRetract(
 // registered handler covers both the ingest batch and the debounced
 // KB-global finalize pass.
 func (s *wikiIngestService) Handle(ctx context.Context, t *asynq.Task) error {
+	// The document→wiki generation pipeline is a system writer: it derives
+	// wiki pages from approved KB content and must not re-enter the content
+	// approval gate (WithSystemWriter).
+	ctx = types.WithSystemWriter(ctx)
 	switch t.Type() {
 	case types.TypeWikiFinalize:
 		return s.ProcessWikiFinalize(ctx, t)

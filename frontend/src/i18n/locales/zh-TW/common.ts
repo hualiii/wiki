@@ -290,6 +290,7 @@ export default {
     upload: '上傳檔案'
   },
   common: {
+    search: '搜尋',
     add: '新增',
     me: '我',
     confirm: '確認',
@@ -640,6 +641,7 @@ export default {
     knowledgeBase: '知識庫',
     agents: '智慧代理',
     automations: '自動化',
+    approvals: '審批中心',
     artifacts: '產物',
     organizations: '共享空間',
     newChat: '新對話',

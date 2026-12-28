@@ -49,6 +49,9 @@ type wikiSkipSourceNotesKey struct{}
 
 // wikiPageService implements the WikiPageService interface
 type wikiPageService struct {
+	// approvalGate defers interactive page mutations to the review queue;
+	// system ingest writers carry the SystemWriter marker and skip it.
+	approvalGate    interfaces.KnowledgeApprovalGate
 	repo            interfaces.WikiPageRepository
 	chunkRepo       interfaces.ChunkRepository
 	kbService       interfaces.KnowledgeBaseService
@@ -67,6 +70,7 @@ func NewWikiPageService(
 	taskPendingRepo interfaces.TaskPendingOpsRepository,
 	redisClient *redis.Client,
 	kbShareService interfaces.KBShareService,
+	approvalGate interfaces.KnowledgeApprovalGate,
 ) interfaces.WikiPageService {
 	return &wikiPageService{
 		repo:            repo,
@@ -75,12 +79,16 @@ func NewWikiPageService(
 		kbShareService:  kbShareService,
 		taskPendingRepo: taskPendingRepo,
 		redisClient:     redisClient,
+		approvalGate:    approvalGate,
 	}
 }
 
 // CreatePage creates a new wiki page
 func (s *wikiPageService) CreatePage(ctx context.Context, page *types.WikiPage) (*types.WikiPage, error) {
 	if err := s.prepareWikiPageForCreate(ctx, page); err != nil {
+		return nil, err
+	}
+	if err := s.gateWikiCreateForApproval(ctx, page); err != nil {
 		return nil, err
 	}
 
@@ -181,6 +189,9 @@ func (s *wikiPageService) prepareWikiPageForCreate(ctx context.Context, page *ty
 // nothing, etc.) still persist through `UpdateMeta` but leave `version`
 // untouched so consumers can treat a bump as a real edit signal.
 func (s *wikiPageService) UpdatePage(ctx context.Context, page *types.WikiPage) (*types.WikiPage, error) {
+	if err := s.gateWikiUpdateForApproval(ctx, page); err != nil {
+		return nil, err
+	}
 	existing, err := s.repo.GetBySlug(ctx, page.KnowledgeBaseID, page.Slug)
 	if err != nil {
 		return nil, fmt.Errorf("get existing page: %w", err)
@@ -368,6 +379,10 @@ func (s *wikiPageService) UpdatePage(ctx context.Context, page *types.WikiPage) 
 
 // UpdatePageMeta updates only metadata (status, source_refs) without version bump or link re-parse.
 func (s *wikiPageService) UpdatePageMeta(ctx context.Context, page *types.WikiPage) error {
+	// Content approval: metadata edits (title/folder) are page mutations.
+	if err := s.gateWikiUpdateForApproval(ctx, page); err != nil {
+		return err
+	}
 	normalizeWikiHierarchy(page)
 	page.UpdatedAt = time.Now()
 	return s.repo.UpdateMeta(ctx, page)
@@ -589,6 +604,9 @@ func (s *wikiPageService) ListPages(ctx context.Context, req *types.WikiPageList
 func (s *wikiPageService) DeletePage(ctx context.Context, kbID string, slug string) error {
 	page, err := s.repo.GetBySlug(ctx, kbID, slug)
 	if err != nil {
+		return err
+	}
+	if err := s.gateWikiDeleteForApproval(ctx, kbID, slug); err != nil {
 		return err
 	}
 
@@ -2342,5 +2360,103 @@ func (s *wikiPageService) InjectCrossLinks(ctx context.Context, kbID string, aff
 func (s *wikiPageService) RebuildIndexPage(ctx context.Context, kbID string) error {
 	_ = ctx
 	_ = kbID
+	return nil
+}
+
+// gateWikiCreateForApproval consults the approval gate before a page is created.
+func (s *wikiPageService) gateWikiCreateForApproval(ctx context.Context, page *types.WikiPage) error {
+	if page == nil {
+		return nil
+	}
+	if s.kbService == nil {
+		return nil // harness without a KB service; permission checks upstream apply
+	}
+	kb, err := s.kbService.GetKnowledgeBaseByID(ctx, page.KnowledgeBaseID)
+	if err != nil || kb == nil {
+		return nil // permission checks upstream will surface real errors
+	}
+	decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGate, &types.ApprovalMutationCommand{
+		KB:        kb,
+		Operation: types.ApprovalOpWikiCreate,
+		TargetTitle: page.Title,
+		Payload: types.ApprovalWikiPagePayload{
+			Page: page,
+			KBID: page.KnowledgeBaseID,
+			Slug: page.Slug,
+		},
+	}, "wiki create")
+	if err != nil {
+		return err
+	}
+	if submitted {
+		return approvalRequiredError(decision, "页面已提交审批，通过后创建")
+	}
+	return nil
+}
+
+// gateWikiUpdateForApproval consults the approval gate before a page update.
+// The recorded payload keeps the submit-time ContributionVersion, so a page
+// edited while the request waited fails the existing optimistic-concurrency
+// check at apply time (surfaces as conflicted via the executor).
+func (s *wikiPageService) gateWikiUpdateForApproval(ctx context.Context, page *types.WikiPage) error {
+	if page == nil {
+		return nil
+	}
+	if s.kbService == nil {
+		return nil // harness without a KB service; permission checks upstream apply
+	}
+	kb, err := s.kbService.GetKnowledgeBaseByID(ctx, page.KnowledgeBaseID)
+	if err != nil || kb == nil {
+		return nil
+	}
+	decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGate, &types.ApprovalMutationCommand{
+		KB:        kb,
+		Operation: types.ApprovalOpWikiUpdate,
+		TargetTitle: page.Title,
+		Payload: types.ApprovalWikiPagePayload{
+			Page: page,
+			KBID: page.KnowledgeBaseID,
+			Slug: page.Slug,
+		},
+	}, "wiki update")
+	if err != nil {
+		return err
+	}
+	if submitted {
+		return approvalRequiredError(decision, "页面变更已提交审批，通过后生效")
+	}
+	return nil
+}
+
+// gateWikiDeleteForApproval consults the approval gate before a page deletion.
+func (s *wikiPageService) gateWikiDeleteForApproval(ctx context.Context, kbID, slug string) error {
+	if s.kbService == nil {
+		return nil // harness without a KB service; permission checks upstream apply
+	}
+	kb, err := s.kbService.GetKnowledgeBaseByID(ctx, kbID)
+	if err != nil || kb == nil {
+		return nil
+	}
+	page, _ := s.repo.GetBySlug(ctx, kbID, slug)
+	title := slug
+	if page != nil {
+		title = page.Title
+	}
+	decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGate, &types.ApprovalMutationCommand{
+		KB:        kb,
+		Operation: types.ApprovalOpWikiDelete,
+		TargetTitle: title,
+		Payload: types.ApprovalWikiPagePayload{
+			KBID: kbID,
+			Slug: slug,
+		},
+		BeforeSnapshot: map[string]any{"slug": slug, "title": title},
+	}, "wiki delete")
+	if err != nil {
+		return err
+	}
+	if submitted {
+		return approvalRequiredError(decision, "页面删除已提交审批，通过后生效")
+	}
 	return nil
 }

@@ -125,6 +125,12 @@ func (s *knowledgeService) CreateFAQEntry(ctx context.Context,
 	}
 	kb.EnsureDefaults()
 
+	if _, gateErr := s.gateFAQMutationForApproval(ctx, kb, types.ApprovalOpFAQCreate, types.ApprovalFAQEntryPayload{
+		Payload: payload,
+	}, "", ""); gateErr != nil {
+		return nil, gateErr
+	}
+
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 
 	// 验证并清理输入
@@ -356,6 +362,12 @@ func (s *knowledgeService) UpdateFAQEntry(ctx context.Context,
 	if chunk.ChunkType != types.ChunkTypeFAQ {
 		return nil, werrors.NewBadRequestError("仅支持更新 FAQ 条目")
 	}
+	if _, gateErr := s.gateFAQMutationForApproval(ctx, kb, types.ApprovalOpFAQUpdate, types.ApprovalFAQEntryPayload{
+		EntrySeqID: entrySeqID,
+		Payload:    payload,
+	}, chunk.KnowledgeID, ""); gateErr != nil {
+		return nil, gateErr
+	}
 	meta, err := sanitizeFAQEntryPayload(payload)
 	if err != nil {
 		return nil, err
@@ -507,6 +519,12 @@ func (s *knowledgeService) AddSimilarQuestions(ctx context.Context,
 	}
 	if chunk.KnowledgeBaseID != kb.ID {
 		return nil, werrors.NewForbiddenError("无权操作该 FAQ 条目")
+	}
+	if _, gateErr := s.gateFAQMutationForApproval(ctx, kb, types.ApprovalOpFAQUpdate, types.ApprovalFAQEntryPayload{
+		EntrySeqID: entrySeqID,
+		Questions:  questions,
+	}, chunk.KnowledgeID, ""); gateErr != nil {
+		return nil, gateErr
 	}
 	if chunk.ChunkType != types.ChunkTypeFAQ {
 		return nil, werrors.NewBadRequestError("仅支持更新 FAQ 条目")
@@ -697,6 +715,13 @@ func (s *knowledgeService) UpdateFAQEntryFieldsBatch(ctx context.Context,
 	}
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 
+	// Content approval: defer the batch field update as one request.
+	if _, gateErr := s.gateFAQMutationForApproval(ctx, kb, types.ApprovalOpFAQUpdate, types.ApprovalFAQEntryPayload{
+		Fields: req,
+	}, "", ""); gateErr != nil {
+		return err
+	}
+
 	enabledUpdates := make(map[string]bool)
 	tagUpdates := make(map[string]string)
 
@@ -879,6 +904,22 @@ func (s *knowledgeService) UpdateFAQEntryTag(ctx context.Context, kbID string, e
 	}
 	if chunk.KnowledgeBaseID != kb.ID || chunk.ChunkType != types.ChunkTypeFAQ {
 		return werrors.NewBadRequestError("仅支持更新 FAQ 条目标签")
+	}
+
+	// Content approval: single-entry tag change flows through the same gate.
+	{
+		var tagSeq *int64
+		if tagID != nil && *tagID != "" {
+			tag, tagErr := s.tagRepo.GetByID(ctx, tenantID, *tagID)
+			if tagErr == nil && tag != nil && tag.KnowledgeBaseID == kb.ID {
+				tagSeq = &tag.SeqID
+			}
+		}
+		if _, gateErr := s.gateFAQMutationForApproval(ctx, kb, types.ApprovalOpFAQUpdate, types.ApprovalFAQEntryPayload{
+			TagUpdates: map[int64]*int64{chunk.SeqID: tagSeq},
+		}, chunk.KnowledgeID, ""); gateErr != nil {
+			return gateErr
+		}
 	}
 
 	var resolvedTagID string
@@ -1278,6 +1319,14 @@ func (s *knowledgeService) DeleteFAQEntries(ctx context.Context,
 	if err != nil {
 		return err
 	}
+
+	// Content approval: one batch-grouped delete request per import batch.
+	if _, gateErr := s.gateFAQMutationForApproval(ctx, kb, types.ApprovalOpFAQDelete, types.ApprovalFAQEntryPayload{
+		Delete: entrySeqIDs,
+	}, "", ""); gateErr != nil {
+		return gateErr
+	}
+
 	chunksToRemove := make([]*types.Chunk, 0, len(selected))
 	knowledges := make(map[string]*types.Knowledge)
 	groups := make(map[string][]*types.Chunk)
@@ -2011,4 +2060,31 @@ func (s *knowledgeService) buildFAQIndexInfoList(
 	}
 
 	return indexInfoList, nil
+}
+
+// gateFAQMutationForApproval consults the content-approval gate for one FAQ
+// mutation. Called after writableFAQKnowledgeBase succeeded, so kb carries the
+// resolved workspace context.
+func (s *knowledgeService) gateFAQMutationForApproval(
+	ctx context.Context,
+	kb *types.KnowledgeBase,
+	operation string,
+	payload any,
+	targetID string,
+	batchID string,
+) (string, error) {
+	decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+		KB:        kb,
+		Operation: operation,
+		TargetKnowledgeID: targetID,
+		Payload:   payload,
+		BatchID:   batchID,
+	}, "faq "+operation)
+	if err != nil {
+		return batchID, err
+	}
+	if submitted && decision != nil {
+		return decision.BatchID, approvalRequiredError(decision, "FAQ 变更已提交审批，通过后生效")
+	}
+	return batchID, nil
 }

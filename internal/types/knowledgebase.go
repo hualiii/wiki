@@ -58,6 +58,11 @@ type KnowledgeBase struct {
 	Type string `yaml:"type"                    json:"type"                    gorm:"type:varchar(32);default:'document'" enums:"document,faq,wiki" extensions:"x-agent"`
 	// Whether this knowledge base is temporary (ephemeral) and should be hidden from UI
 	IsTemporary bool `yaml:"is_temporary"            json:"is_temporary"            gorm:"default:false"`
+	// ApprovalEnabled gates every content mutation behind a review: when true,
+	// create/update/delete requests are recorded as pending approval entries and
+	// only executed after a KB owner / workspace admin approves them. The flag
+	// only affects future mutations; existing pending requests keep waiting.
+	ApprovalEnabled bool `yaml:"approval_enabled" json:"approval_enabled" gorm:"column:approval_enabled;not null;default:false"` //nolint:lll // one-line struct tag
 	// Description of the knowledge base
 	Description string `yaml:"description"             json:"description" extensions:"x-agent"`
 	// Workspace ID

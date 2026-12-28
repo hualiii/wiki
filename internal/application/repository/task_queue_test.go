@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (
     profile_config TEXT,
     generated_profile TEXT,
     id         VARCHAR(64) PRIMARY KEY,
+    approval_enabled BOOLEAN NOT NULL DEFAULT 0,
     tenant_id  INTEGER NOT NULL,
     deleted_at DATETIME
 );

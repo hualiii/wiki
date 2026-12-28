@@ -406,6 +406,9 @@ func (h *WikiPageHandler) CreatePage(c *gin.Context) {
 
 	ctx := types.WithWikiEditSource(c.Request.Context(), types.WikiEditSourceUser)
 	created, err := h.wikiService.CreatePage(ctx, &page)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -573,6 +576,9 @@ func (h *WikiPageHandler) UpdatePage(c *gin.Context) {
 	}
 
 	updated, err := h.wikiService.UpdatePage(ctx, &page)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		switch {
 		case stderrors.Is(err, repository.ErrWikiPageNotFound):
@@ -792,7 +798,9 @@ func (h *WikiPageHandler) DeletePage(c *gin.Context) {
 	// Load first so the log entry can carry the page title after deletion.
 	page, _ := h.wikiService.GetPageBySlug(ctx, kbID, slug)
 
-	if err := h.wikiService.DeletePage(ctx, kbID, slug); err != nil {
+	if err := h.wikiService.DeletePage(ctx, kbID, slug); tryRespondApprovalRequired(c, err) {
+		return
+	} else if err != nil {
 		if stderrors.Is(err, repository.ErrWikiPageNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Wiki page not found"})
 			return

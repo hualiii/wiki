@@ -199,6 +199,13 @@ const (
 	AuditActionFAQImportStarted   AuditAction = "faq.import_started"
 	AuditActionFAQImportCompleted AuditAction = "faq.import_completed"
 	AuditActionFAQImportFailed    AuditAction = "faq.import_failed"
+
+	AuditActionApprovalRequested AuditAction = "kb.approval_requested"
+	AuditActionApprovalApproved  AuditAction = "kb.approval_approved"
+	AuditActionApprovalRejected  AuditAction = "kb.approval_rejected"
+	AuditActionApprovalCancelled AuditAction = "kb.approval_cancelled"
+	AuditActionApprovalApplied   AuditAction = "kb.approval_applied"
+	AuditActionApprovalFailed    AuditAction = "kb.approval_failed"
 )
 
 // AuditOutcome separates asynchronous acceptance from terminal business

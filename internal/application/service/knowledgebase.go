@@ -604,6 +604,7 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 	description string,
 	config *types.KnowledgeBaseConfig,
 	vlmConfig *types.VLMConfig,
+	approvalEnabled *bool,
 ) (*types.KnowledgeBase, error) {
 	if id == "" {
 		logger.Error(ctx, "Knowledge base ID is empty")
@@ -758,6 +759,26 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 		}
 		kb.VLMConfig = next
 	}
+
+	// Content approval flag: only document/faq/wiki KBs carry content, and the
+	// route guard already restricts the call to the KB owner or admins. Toggling
+	// off keeps pending requests waiting; it only affects future mutations.
+	// Must sit OUTSIDE the vlmConfig block: the SPA settings save carries the
+	// flag without vlm_config, so nil-means-skip would silently drop it.
+	if approvalEnabled != nil {
+		if *approvalEnabled {
+			switch kb.Type {
+			case types.KnowledgeBaseTypeDocument, types.KnowledgeBaseTypeFAQ, types.KnowledgeBaseTypeWiki:
+			default:
+				return nil, apperrors.NewBadRequestError("仅文档/FAQ/Wiki 知识库支持开启内容审批")
+			}
+		}
+		if kb.ApprovalEnabled != *approvalEnabled {
+			kb.ApprovalEnabled = *approvalEnabled
+			changedFields = append(changedFields, "approval_enabled")
+		}
+	}
+
 	kb.UpdatedAt = time.Now()
 	kb.EnsureDefaults()
 

@@ -91,6 +91,11 @@ type knowledgeService struct {
 	spanTracker SpanTracker
 	audit       interfaces.AuditLogService
 
+	// approvalGate converts content mutations into approval requests when the
+	// target KB enables content approval. Nil in some test harnesses; every
+	// call site goes through approvalGateOrNil().
+	approvalGate interfaces.KnowledgeApprovalGate
+
 	// In-memory transfer progress fallbacks for Lite / Desktop mode (no Redis)
 	memKBCloneProgress       sync.Map // taskID -> memProgressEntry[types.KBCloneProgress]
 	memKnowledgeMoveProgress sync.Map // taskID -> memProgressEntry[types.KnowledgeMoveProgress]
@@ -131,6 +136,7 @@ func NewKnowledgeService(
 	taskPendingRepo interfaces.TaskPendingOpsRepository,
 	spanTracker SpanTracker,
 	audit interfaces.AuditLogService,
+	approvalGate interfaces.KnowledgeApprovalGate,
 ) (interfaces.KnowledgeService, error) {
 	return &knowledgeService{
 		config:          config,
@@ -160,7 +166,17 @@ func NewKnowledgeService(
 		taskPendingRepo: taskPendingRepo,
 		spanTracker:     spanTracker,
 		audit:           audit,
+		approvalGate:    approvalGate,
 	}, nil
+}
+
+// approvalGateOrNil returns the approval gate, tolerating harnesses that
+// built the service without one.
+func (s *knowledgeService) approvalGateOrNil() interfaces.KnowledgeApprovalGate {
+	if s == nil {
+		return nil
+	}
+	return s.approvalGate
 }
 
 // tracker returns a usable SpanTracker — falls back to a no-op when the
@@ -747,6 +763,36 @@ func (s *knowledgeService) MoveKnowledgeToFolder(ctx context.Context,
 		}
 		ids = append(ids, row.ID)
 	}
+	// Content approval: one batch-grouped request per moved document.
+	if kb, kbErr := s.kbService.GetKnowledgeBaseByID(ctx, kbID); kbErr == nil && kb != nil && kb.ApprovalEnabled {
+		var firstDecision *types.ApprovalDecision
+		for _, row := range rows {
+			base := row.UpdatedAt
+			decision, submitted, gateErr := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+				KB:                kb,
+				Operation:         types.ApprovalOpMoveFolder,
+				TargetKnowledgeID: row.ID,
+				TargetTitle:       row.Title,
+				FolderPath:        normalized,
+				Payload: types.ApprovalMoveFolderPayload{
+					KnowledgeID: row.ID,
+					FolderPath:  normalized,
+				},
+				BeforeSnapshot: map[string]any{"folder_path": row.FolderPath},
+				BaseUpdatedAt:  &base,
+				BatchID:        firstDecisionBatchID(firstDecision),
+			}, "folder move")
+			if gateErr != nil {
+				return 0, gateErr
+			}
+			if submitted && firstDecision == nil {
+				firstDecision = decision
+			}
+		}
+		if firstDecision != nil {
+			return 0, approvalRequiredError(firstDecision, "移动已提交审批，通过后生效")
+		}
+	}
 	tenantID := rows[0].TenantID
 	affected, err := s.repo.UpdateKnowledgeFolderPath(ctx, tenantID, kbID, ids, normalized)
 	if err != nil {
@@ -792,6 +838,25 @@ func (s *knowledgeService) RenameKnowledgeFolder(ctx context.Context,
 	ctx, err = requireKBWrite(ctx, kb)
 	if err != nil {
 		return 0, err
+	}
+	// Content approval: record the rename as a single folder-scoped request.
+	{
+		decision, submitted, gateErr := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:         kb,
+			Operation:  types.ApprovalOpRenameFolder,
+			FolderPath: source,
+			Payload: types.ApprovalRenameFolderPayload{
+				FromPath: source,
+				ToPath:   target,
+			},
+			BeforeSnapshot: map[string]any{"from_path": source, "to_path": target},
+		}, "folder rename")
+		if gateErr != nil {
+			return 0, gateErr
+		}
+		if submitted {
+			return 0, approvalRequiredError(decision, "重命名已提交审批，通过后生效")
+		}
 	}
 	tenantID := kb.TenantID
 	affected, err := s.repo.RenameKnowledgeFolderPath(ctx, tenantID, kbID, source, target)
@@ -858,10 +923,49 @@ func (s *knowledgeService) UpdateKnowledge(ctx context.Context, knowledge *types
 	if knowledge == nil {
 		return werrors.NewBadRequestError("knowledge cannot be nil")
 	}
-	record, _, err := loadKnowledgeWrite(ctx, s.repo, s.kbService, knowledge.ID)
+	record, kb, err := loadKnowledgeWrite(ctx, s.repo, s.kbService, knowledge.ID)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get knowledge record: %v", err)
 		return err
+	}
+	// Content approval: defer the info/metadata edit as a pending request.
+	{
+		base := record.UpdatedAt
+		payload := types.ApprovalUpdateInfoPayload{}
+		if knowledge.Title != "" {
+			t := knowledge.Title
+			payload.Title = &t
+		}
+		if knowledge.DescriptionSpecified {
+			d := knowledge.Description
+			payload.Description = &d
+		} else if knowledge.Description != "" {
+			d := knowledge.Description
+			payload.Description = &d
+		}
+		if knowledge.CustomMetadata != nil {
+			payload.CustomMetadata = knowledge.CustomMetadata
+		}
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:                kb,
+			Operation:         types.ApprovalOpUpdateInfo,
+			TargetKnowledgeID: record.ID,
+			TargetTitle:       record.Title,
+			FolderPath:        record.FolderPath,
+			Payload:           payload,
+			BeforeSnapshot: map[string]any{
+				"title":           record.Title,
+				"description":     record.Description,
+				"custom_metadata": json.RawMessage(record.CustomMetadata),
+			},
+			BaseUpdatedAt: &base,
+		}, "knowledge update")
+		if err != nil {
+			return err
+		}
+		if submitted {
+			return approvalRequiredError(decision, "变更已提交审批，通过后生效")
+		}
 	}
 	// if need other fields update, please add here
 	if knowledge.Title != "" {
@@ -1139,6 +1243,40 @@ func (s *knowledgeService) UpdateKnowledgeTagBatch(
 			if k.KnowledgeBaseID != authorizedKBID {
 				return werrors.NewForbiddenError(
 					fmt.Sprintf("knowledge %s does not belong to authorized knowledge base", k.ID))
+			}
+		}
+	}
+
+	// Content approval: one batch-grouped metadata request per document.
+	if authorizedKBID != "" {
+		if kb, kbErr := s.kbService.GetKnowledgeBaseByID(ctx, authorizedKBID); kbErr == nil && kb != nil && kb.ApprovalEnabled {
+			var firstDecision *types.ApprovalDecision
+			for _, k := range knowledgeList {
+				tagIDs := updates[k.ID]
+				base := k.UpdatedAt
+				decision, submitted, gateErr := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+					KB:                kb,
+					Operation:         types.ApprovalOpMetadata,
+					TargetKnowledgeID: k.ID,
+					TargetTitle:       k.Title,
+					FolderPath:        k.FolderPath,
+					Payload: types.ApprovalMetadataPayload{
+						KnowledgeID: k.ID,
+						TagIDs:      tagIDs,
+					},
+					BeforeSnapshot: map[string]any{"tags": k.Tags},
+					BaseUpdatedAt:  &base,
+					BatchID:        firstDecisionBatchID(firstDecision),
+				}, "tag update")
+				if gateErr != nil {
+					return gateErr
+				}
+				if submitted && firstDecision == nil {
+					firstDecision = decision
+				}
+			}
+			if firstDecision != nil {
+				return approvalRequiredError(firstDecision, "标签变更已提交审批，通过后生效")
 			}
 		}
 	}

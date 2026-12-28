@@ -228,6 +228,11 @@
                     <div v-if="isWikiKb(kb)" class="feature-badge wiki">
                       <KbWikiBadge />
                     </div>
+                    <t-tooltip v-if="kb.approval_enabled" :content="$t('kbSettings.approval.tip')" placement="top">
+                      <div class="feature-badge approval">
+                        <t-icon name="secured" size="14px" />
+                      </div>
+                    </t-tooltip>
                     <t-tooltip v-if="kb.extract_config?.enabled" :content="$t('knowledgeList.features.knowledgeGraph')"
                       placement="top">
                       <div class="feature-badge kg">
@@ -306,6 +311,11 @@
                     <div v-if="isWikiKb(kb)" class="feature-badge wiki">
                       <KbWikiBadge />
                     </div>
+                    <t-tooltip v-if="kb.approval_enabled" :content="$t('kbSettings.approval.tip')" placement="top">
+                      <div class="feature-badge approval">
+                        <t-icon name="secured" size="14px" />
+                      </div>
+                    </t-tooltip>
                     <t-tooltip v-if="kb.extract_config?.enabled" :content="$t('knowledgeList.features.knowledgeGraph')"
                       placement="top">
                       <div class="feature-badge kg">
@@ -459,6 +469,11 @@
                     <div v-if="isWikiKb(kb)" class="feature-badge wiki">
                       <KbWikiBadge />
                     </div>
+                    <t-tooltip v-if="kb.approval_enabled" :content="$t('kbSettings.approval.tip')" placement="top">
+                      <div class="feature-badge approval">
+                        <t-icon name="secured" size="14px" />
+                      </div>
+                    </t-tooltip>
                     <t-tooltip v-if="kb.extract_config?.enabled" :content="$t('knowledgeList.features.knowledgeGraph')"
                       placement="top">
                       <div class="feature-badge kg">
@@ -791,6 +806,7 @@ interface KB {
   summary_model_id?: string;
   type?: 'document' | 'faq';
   vlm_config?: { enabled?: boolean; model_id?: string };
+  approval_enabled?: boolean;
   extract_config?: { enabled?: boolean };
   storage_provider_config?: { provider?: string };
   storage_config?: { provider?: string; bucket_name?: string }; // legacy
@@ -1892,6 +1908,10 @@ watch(keyword, () => { collapsedKbSections.value = new Set() })
 
 .feature-badge {
   .resource-feature-badge();
+
+  // 徽标被挤压时文本会逐字竖排；禁止换行且整块不收缩。
+  white-space: nowrap;
+  flex-shrink: 0;
 
   .processing-icon {
     animation: wk-spin 1s linear infinite;

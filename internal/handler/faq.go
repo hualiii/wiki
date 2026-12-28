@@ -180,6 +180,9 @@ func (h *FAQHandler) UpsertEntries(c *gin.Context) {
 	}
 
 	taskID, err := h.knowledgeService.UpsertFAQEntries(ctx, kbID, &req)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
@@ -221,6 +224,9 @@ func (h *FAQHandler) CreateEntry(c *gin.Context) {
 	}
 
 	entry, err := h.knowledgeService.CreateFAQEntry(ctx, kbID, &req)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
@@ -267,6 +273,9 @@ func (h *FAQHandler) UpdateEntry(c *gin.Context) {
 	}
 
 	entry, err := h.knowledgeService.UpdateFAQEntry(ctx, kbID, entrySeqID, &req)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
@@ -335,7 +344,9 @@ func (h *FAQHandler) UpdateEntryFieldsBatch(c *gin.Context) {
 		c.Error(errors.NewBadRequestError("请求参数不合法").WithDetails(err.Error()))
 		return
 	}
-	if err := h.knowledgeService.UpdateFAQEntryFieldsBatch(ctx, kbID, &req); err != nil {
+	if err := h.knowledgeService.UpdateFAQEntryFieldsBatch(ctx, kbID, &req); tryRespondApprovalRequired(c, err) {
+		return
+	} else if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
 		return
@@ -371,7 +382,9 @@ func (h *FAQHandler) DeleteEntries(c *gin.Context) {
 		return
 	}
 
-	if err := h.knowledgeService.DeleteFAQEntries(ctx, kbID, req.IDs); err != nil {
+	if err := h.knowledgeService.DeleteFAQEntries(ctx, kbID, req.IDs); tryRespondApprovalRequired(c, err) {
+		return
+	} else if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
 		return
@@ -614,6 +627,9 @@ func (h *FAQHandler) AddSimilarQuestions(c *gin.Context) {
 	}
 
 	entry, err := h.knowledgeService.AddSimilarQuestions(ctx, kbID, entrySeqID, req.SimilarQuestions)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)

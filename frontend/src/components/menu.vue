@@ -95,7 +95,7 @@
                         <div class="menu_item-box">
                             <div class="menu_icon" :class="`menu_icon--${item.icon}`">
                                 <img class="icon"
-                                    :src="getImgSrc(item.icon == 'zhishiku' ? knowledgeIcon : item.icon == 'agent' ? agentIcon : item.icon == 'artifact' ? artifactIcon : item.icon == 'automation' ? automationIcon : item.icon == 'toolbox' ? toolboxIcon : item.icon == 'organization' ? organizationIcon : item.icon == 'logout' ? logoutIcon : item.icon == 'setting' ? settingIcon : prefixIcon)"
+                                    :src="getImgSrc(item.icon == 'zhishiku' ? knowledgeIcon : item.icon == 'agent' ? agentIcon : item.icon == 'artifact' ? artifactIcon : item.icon == 'automation' ? automationIcon : item.icon == 'toolbox' ? toolboxIcon : item.icon == 'organization' ? organizationIcon : item.icon == 'approval' ? approvalIcon : item.icon == 'logout' ? logoutIcon : item.icon == 'setting' ? settingIcon : prefixIcon)"
                                     alt="">
                             </div>
                             <template v-if="!uiStore.sidebarCollapsed">
@@ -104,6 +104,10 @@
                                     class="menu-pending-badge"
                                     :title="t('organization.settings.pendingJoinRequestsBadge')">{{
                                         orgStore.totalPendingJoinRequestCount }}</span>
+                                <span v-if="item.path === 'approvals' && approvalStore.pendingCount > 0"
+                                    class="menu-pending-badge"
+                                    :title="t('approvalCenter.menuBadge')">{{
+                                        approvalStore.pendingCount }}</span>
                                 <span v-if="item.path === 'toolbox' && toolboxPreview.length" class="menu-toolbox-stack"
                                     :title="toolboxPreview.map((tool) => tool.key === 'browserconnection' && browserStackStatus
                                         ? `${t(tool.title)} (${t(`localBrowser.${browserStackStatus}`)})` : t(tool.title)).join(' · ')">
@@ -281,6 +285,7 @@ import { TOOLBOX_ITEMS, canAccessToolboxSection } from '@/config/toolbox';
 import BrowserIcon from '@/components/icons/BrowserIcon.vue';
 import { useBrowserConnectionStore } from '@/stores/browserConnection';
 import { useOrganizationStore } from '@/stores/organization';
+import { useApprovalStore } from '@/stores/approval';
 import { useUIStore } from '@/stores/ui';
 import { useCommandPaletteStore } from '@/stores/commandPalette';
 import { useAssistantStore } from '@/stores/assistant';
@@ -333,6 +338,7 @@ const toolboxPreview = computed(() => TOOLBOX_ITEMS.filter((item) => canAccessTo
     isSupported: (capability) => deploymentCapabilities.isSupported(capability),
 })));
 const orgStore = useOrganizationStore();
+const approvalStore = useApprovalStore();
 const uiStore = useUIStore();
 const browserConnection = useBrowserConnectionStore();
 const browserStackStatus = computed(() => {
@@ -466,6 +472,8 @@ const isMenuItemActive = (itemPath: string): boolean => {
             return currentRoute === 'artifactLibrary';
         case 'automations':
             return currentRoute === 'automationList';
+        case 'approvals':
+            return currentRoute === 'approvalCenter';
         case 'organizations':
             return currentRoute === 'organizationList';
         case 'creatChat':
@@ -494,7 +502,7 @@ const getIconActiveState = (itemPath: string) => {
 };
 
 // 分离上下两部分菜单（使用 visibleMenuArr 以便 lite 模式过滤 logout）
-const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'artifacts', 'agents', 'automations', 'toolbox', 'organizations']);
+const TOP_MENU_PATHS = new Set(['creatChat', 'knowledge-bases', 'artifacts', 'agents', 'automations', 'approvals', 'toolbox', 'organizations']);
 
 const topMenuItems = computed<MenuItem[]>(() => {
     return (visibleMenuArr.value as unknown as MenuItem[]).filter((item: MenuItem) => TOP_MENU_PATHS.has(item.path));
@@ -1096,6 +1104,13 @@ onMounted(async () => {
         if (editorResources.systemInfo?.edition === 'lite') {
             isLiteEdition.value = true
             authStore.setLiteMode(true)
+        } else {
+            // 后端为 standard 版时复位 lite 标记：否则此前 Lite 版登录留下的
+            // localStorage 标记会把界面永久卡在精简模式（这里只写 true 不写 false）。
+            if (authStore.isLiteMode) {
+                isLiteEdition.value = false
+                authStore.setLiteMode(false)
+            }
         }
     }).catch(() => { })
 
@@ -1112,10 +1127,13 @@ onMounted(async () => {
     if (deploymentCapabilities.isSupported('organizations') && orgStore.organizations.length === 0) {
         orgStore.fetchOrganizations();
     }
+    // 内容审批角标：立即拉取并保持轻量轮询
+    approvalStore.startPolling();
 });
 
 onUnmounted(() => {
     clearInterval(sessionActivityTimer);
+    approvalStore.stopPolling();
     clearTimeout(forkRevealTimer);
     sessionActivity.clear();
     window.removeEventListener(SESSION_MUTATION_EVENT, handleSessionMutation);
@@ -1155,6 +1173,7 @@ let artifactIcon = ref('artifact.svg');
 let toolboxIcon = ref('toolbox.svg');
 let automationIcon = ref('automation.svg');
 let organizationIcon = ref('organization.svg');
+let approvalIcon = ref('approval.svg');
 let pathPrefix = ref(route.name)
 const getIcon = (path: string) => {
     // 根据当前路由状态更新所有图标

@@ -201,7 +201,70 @@ func (s *knowledgeService) DeleteKnowledge(ctx context.Context, id string) error
 	if err != nil {
 		return err
 	}
+	if err := s.gateDeletePlanForApproval(ctx, plan); err != nil {
+		return err
+	}
 	return s.executeKnowledgeDelete(plan, true)
+}
+
+// gateDeletePlanForApproval consults the approval gate for every row a delete
+// plan would remove. Cleanup-scoped plans (KB teardown, datasource replace)
+// are excluded: KB deletion is a workspace-level operation and replacement is
+// gated by its own entry point. HTTP delete flows gate in the handler before
+// enqueueing the async task; this service-level gate covers direct callers
+// (connectors, IM ingestion).
+func (s *knowledgeService) gateDeletePlanForApproval(ctx context.Context, plan *knowledgeDeletePlan) error {
+	if plan == nil || len(plan.knowledge) == 0 {
+		return nil
+	}
+	if _, isCleanup := ctx.Value(knowledgeCleanupKey{}).(knowledgeCleanupScope); isCleanup {
+		return nil
+	}
+	var firstDecision *types.ApprovalDecision
+	for _, row := range plan.knowledge {
+		kb := plan.kbs[row.KnowledgeBaseID]
+		if kb == nil {
+			continue
+		}
+		base := row.UpdatedAt
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:                kb,
+			Operation:         types.ApprovalOpDelete,
+			TargetKnowledgeID: row.ID,
+			TargetTitle:       row.Title,
+			FolderPath:        row.FolderPath,
+			Payload: types.ApprovalDeletePayload{
+				KnowledgeID: row.ID,
+			},
+			BeforeSnapshot: map[string]any{
+				"title":      row.Title,
+				"file_name":  row.FileName,
+				"file_type":  row.FileType,
+				"file_size":  row.FileSize,
+				"parse_status": row.ParseStatus,
+			},
+			BaseUpdatedAt: &base,
+			BatchID:       firstDecisionBatchID(firstDecision),
+		}, "knowledge delete")
+		if err != nil {
+			return err
+		}
+		if submitted && firstDecision == nil {
+			firstDecision = decision
+		}
+	}
+	if firstDecision != nil {
+		return approvalRequiredError(firstDecision, "删除已提交审批，通过后生效")
+	}
+	return nil
+}
+
+// firstDecisionBatchID propagates the batch id minted by the first item.
+func firstDecisionBatchID(decision *types.ApprovalDecision) string {
+	if decision == nil {
+		return ""
+	}
+	return decision.BatchID
 }
 
 // cleanupWikiOnKnowledgeDelete handles wiki pages when a source document is deleted.
@@ -505,6 +568,9 @@ func buildKnowledgeVectorDeleteGroups(
 func (s *knowledgeService) DeleteKnowledgeList(ctx context.Context, ids []string) error {
 	plan, err := s.planKnowledgeDelete(ctx, ids)
 	if err != nil {
+		return err
+	}
+	if err := s.gateDeletePlanForApproval(ctx, plan); err != nil {
 		return err
 	}
 	return s.executeKnowledgeDelete(plan, false)

@@ -114,7 +114,8 @@ func (c *webResultCompressor) ingest(
 				contentLines = append(contentLines, part)
 			}
 		}
-		knowledge, err := c.knowSvc.CreateKnowledgeFromPassageSync(ctx, state.TempKBID, contentLines, "")
+		// Web-search scratch KBs are system-owned; bypass the approval gate.
+		knowledge, err := c.knowSvc.CreateKnowledgeFromPassageSync(types.WithSystemWriter(ctx), state.TempKBID, contentLines, "")
 		if err != nil {
 			logger.Warnf(ctx, "failed to ingest passage into temp KB: %v", err)
 			continue

@@ -53,7 +53,13 @@ async function save() {
   if (busy.value || saving.value) return;
   saving.value = true;
   try {
-    await updateKnowledgeTagBatch({ updates: { [props.knowledgeId]: [...selectedIds.value] } });
+    const res: any = await updateKnowledgeTagBatch({ updates: { [props.knowledgeId]: [...selectedIds.value] } });
+    // Content approval: the tag change became a review request.
+    if (res?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      emit('update:visible', false);
+      return;
+    }
     MessagePlugin.success(t('knowledgeBase.tagUpdateSuccess'));
     emit('update:visible', false);
     emit('changed');

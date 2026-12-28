@@ -76,6 +76,13 @@ const saveSummary = async () => {
   try {
     const description = summaryDraft.value.trim();
     const result: any = await updateKnowledgeSummary(props.details.id, description);
+    // Content approval: the description edit became a review request; the
+    // stored description stays unchanged until a reviewer approves.
+    if (result?.data?.approval_required === true) {
+      summaryEditing.value = false;
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     applySummaryState(result?.data?.summary_status, result?.data?.description ?? description);
     summaryEditing.value = false;
     MessagePlugin.success(t('common.saveSuccess'));
@@ -158,6 +165,12 @@ const saveMetadata = async () => {
     }
     metadataSaving.value = true;
     const result: any = await updateKnowledgeMetadata(props.details.id, value);
+    // Content approval: metadata changes wait for review; keep the stored set.
+    if (result?.data?.approval_required === true) {
+      metadataEditing.value = false;
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     props.details.custom_metadata = value;
     metadataEditing.value = false;
     if (result?.data) {
@@ -1149,6 +1162,12 @@ const saveChunkEdit = async (item: any) => {
       content: chunkDraft.value,
       expected_revision: item.content_revision || 0,
     });
+    // Content approval: the edit became a review request; keep the stored text.
+    if (result?.data?.approval_required === true) {
+      editingChunkId.value = '';
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     editingChunkId.value = '';
     notifyChunkMutationOutcome(item, result, t('common.saveSuccess'));
     void refreshChunkHistoryAfterMutation(item);
@@ -1166,6 +1185,11 @@ const toggleChunkEnabled = async (item: any, isEnabled: boolean) => {
       is_enabled: isEnabled,
       expected_revision: item.content_revision || 0,
     });
+    // Content approval: the toggle became a review request; keep stored state.
+    if (result?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     notifyChunkMutationOutcome(item, result);
     void refreshChunkHistoryAfterMutation(item);
   } catch (error: any) {
@@ -1289,6 +1313,11 @@ const revertChunk = async (item: any, revision: number) => {
   revertingRevision.value = `${item.id}:${revision}`;
   try {
     const result: any = await revertDocumentChunk(props.details.id, item.id, revision, item.content_revision || 0);
+    // Content approval: the revert became a review request.
+    if (result?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     notifyChunkMutationOutcome(item, result, t('knowledgeBase.chunkReverted'));
     await refreshChunkHistoryAfterMutation(item);
   } catch (error: any) {

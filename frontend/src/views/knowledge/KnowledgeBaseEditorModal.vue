@@ -81,6 +81,13 @@
               </p>
             </div>
 
+            <!-- 内容审批：开启后所有内容变更需审批后生效 -->
+            <div class="form-item" data-guide="kb-approval-toggle">
+              <label class="form-label" for="kb-approval-enabled">{{ $t('kbSettings.approval.label') }}</label>
+              <p class="form-tip">{{ $t('kbSettings.approval.tip') }}</p>
+              <t-switch id="kb-approval-enabled" v-model="formData.approvalEnabled" />
+            </div>
+
             <div v-if="!isFAQ && formData.indexingStrategy.wikiEnabled" class="form-item">
               <label class="form-label" for="wiki-auto-generate">{{ $t('knowledgeEditor.wiki.autoGenerateLabel') }}</label>
               <p class="form-tip">{{ $t('knowledgeEditor.wiki.autoGenerateTip') }}</p>
@@ -958,6 +965,7 @@ const initFormData = (type: 'document' | 'faq' = 'document') => {
     type,
     name: '',
     description: '',
+    approvalEnabled: false,
     faqConfig: {
       indexMode: 'question_only',
       questionIndexMode: 'separate'
@@ -1123,6 +1131,7 @@ const loadKBData = async (
       type: kbType,
       name: kb.name || '',
       description: kb.description || '',
+      approvalEnabled: (kb as any).approval_enabled === true,
       faqConfig: {
         indexMode: kb.faq_config?.index_mode || 'question_only',
         questionIndexMode: kb.faq_config?.question_index_mode || 'separate'
@@ -1555,6 +1564,7 @@ const buildSubmitData = () => {
     name: formData.value.name,
     description: formData.value.description,
     type: formData.value.type,
+    approval_enabled: formData.value.approvalEnabled ?? false,
     chunking_config: {
       chunk_size: formData.value.chunkingConfig.chunkSize,
       chunk_overlap: formData.value.chunkingConfig.chunkOverlap,
@@ -1815,6 +1825,7 @@ const doSubmit = async () => {
       await updateKnowledgeBase(kbId, {
         name: data.name,
         description: data.description,
+        approval_enabled: formData.value.approvalEnabled,
         config: updateConfig
       })
 

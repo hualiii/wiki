@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { get } from '@/utils/request'
 import { getChunkByIdOnly, updateDocumentChunk } from '@/api/knowledge-base'
+import { MessagePlugin } from 'tdesign-vue-next'
 import type { ImageAsset } from '@/api/image-gallery'
 
 const props = defineProps<{ image: ImageAsset; field: 'caption' | 'ocr_text' }>()
@@ -89,6 +90,12 @@ async function save() {
       content: draft.value, expected_revision: current.content_revision,
     })
     if (token !== sequence) return
+    // Content approval: the caption/OCR correction became a review request.
+    if (result?.data?.approval_required === true) {
+      editing.value = false
+      MessagePlugin.success(t('approvalCenter.submittedToast'))
+      return
+    }
     chunk.value = result.data
     if (result.data?.index_status === 'failed') {
       error.value = t('knowledgeBase.chunkSavedIndexFailed')

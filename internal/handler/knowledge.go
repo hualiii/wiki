@@ -42,6 +42,9 @@ type KnowledgeHandler struct {
 	asynqClient       interfaces.TaskEnqueuer
 	spanRepo          repository.KnowledgeSpanRepository
 	backlog           backlogProbe
+	// approvalGate converts async-enqueued mutations (delete, cross-KB move,
+	// clear) into approval requests before the task is enqueued.
+	approvalGate interfaces.KnowledgeApprovalGate
 }
 
 // backlogProbe tells a backlogged document (work still queued) from a stuck
@@ -98,6 +101,7 @@ func NewKnowledgeHandler(
 	asynqClient interfaces.TaskEnqueuer,
 	spanRepo repository.KnowledgeSpanRepository,
 	housekeeping *service.HousekeepingService,
+	approvalGate interfaces.KnowledgeApprovalGate,
 ) *KnowledgeHandler {
 	var backlog backlogProbe
 	if housekeeping != nil {
@@ -115,7 +119,58 @@ func NewKnowledgeHandler(
 		userSvc:           userSvc,
 		asynqClient:       asynqClient,
 		spanRepo:          spanRepo,
+		approvalGate:      approvalGate,
 	}
+}
+
+// firstDecisionForBatch propagates a minted batch id to sibling requests.
+func firstDecisionForBatch(decision *types.ApprovalDecision) string {
+	if decision == nil {
+		return ""
+	}
+	return decision.BatchID
+}
+
+// gateDeleteForApproval consults the approval gate for async-enqueued delete
+// flows (single/batch delete, clear contents). Each row becomes one
+// batch-grouped request; when any request is created the handler responds
+// with the approval wrapper instead of enqueueing the task.
+// kbLoader resolves the target KB once per call.
+func (h *KnowledgeHandler) gateDeleteForApproval(c *gin.Context, kb *types.KnowledgeBase, rows []*types.Knowledge, batchID string) (*types.ApprovalDecision, bool, error) {
+	if h.approvalGate == nil || kb == nil || len(rows) == 0 {
+		return nil, false, nil
+	}
+	var decision *types.ApprovalDecision
+	for _, row := range rows {
+		base := row.UpdatedAt
+		cmd := &types.ApprovalMutationCommand{
+			KB:                kb,
+			Operation:         types.ApprovalOpDelete,
+			TargetKnowledgeID: row.ID,
+			TargetTitle:       row.Title,
+			FolderPath:        row.FolderPath,
+			Payload: types.ApprovalDeletePayload{
+				KnowledgeID: row.ID,
+			},
+			BeforeSnapshot: map[string]any{
+				"title":     row.Title,
+				"file_name": row.FileName,
+				"file_type": row.FileType,
+				"file_size": row.FileSize,
+			},
+			BaseUpdatedAt: &base,
+			BatchID:       batchID,
+		}
+		d, err := h.approvalGate.CheckAndSubmit(c.Request.Context(), cmd)
+		if err != nil {
+			return nil, false, err
+		}
+		if d != nil && d.Submitted && decision == nil {
+			decision = d
+			batchID = d.BatchID
+		}
+	}
+	return decision, decision != nil, nil
 }
 
 // requireKBOwnershipOrAdmin enforces the same "KB creator OR Admin+" matrix
@@ -505,8 +560,17 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 		return
 	}
 
+	// Multi-file batches (folder / multi-select) tag every request with one
+	// token so the approval gate merges them into a single review entry.
+	if mergeToken := strings.TrimSpace(c.PostForm("approval_batch")); mergeToken != "" {
+		ctx = types.WithApprovalMergeToken(ctx, mergeToken)
+	}
+
 	// Create knowledge entry from the file
 	knowledge, err := h.kgService.CreateKnowledgeFromFile(ctx, kbID, file, metadata, enableMultimodel, customFileName, tagIDs, channel, processOverrides)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	// Check for duplicate knowledge error
 	if err != nil {
 		if h.handleDuplicateKnowledgeError(c, err, knowledge, "file") {
@@ -693,6 +757,9 @@ func (h *KnowledgeHandler) CreateManualKnowledge(c *gin.Context) {
 	}
 
 	knowledge, err := h.kgService.CreateKnowledgeFromManual(ctx, kbID, &req, req.Channel)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		if appErr, ok := errors.IsAppError(err); ok {
 			c.Error(appErr)
@@ -1755,6 +1822,9 @@ func (h *KnowledgeHandler) MoveKnowledgeToFolder(c *gin.Context) {
 	}
 
 	affected, err := h.kgService.MoveKnowledgeToFolder(ctx, kbID, ids, req.FolderPath)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		if appErr, ok := errors.IsAppError(err); ok {
 			c.Error(appErr)
@@ -1836,6 +1906,9 @@ func (h *KnowledgeHandler) RenameKnowledgeFolder(c *gin.Context) {
 	}
 
 	affected, err := h.kgService.RenameKnowledgeFolder(ctx, kbID, req.From, req.To)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		if appErr, ok := errors.IsAppError(err); ok {
 			c.Error(appErr)
@@ -1961,6 +2034,27 @@ func (h *KnowledgeHandler) DeleteKnowledge(c *gin.Context) {
 		return
 	}
 
+	// Content approval: a delete becomes a pending request; the original stays
+	// fully usable until a reviewer approves.
+	var kbForGate *types.KnowledgeBase
+	if h.kbService != nil {
+		kbForGate, _ = h.kbService.GetKnowledgeBaseByID(effCtx, knowledge.KnowledgeBaseID)
+	}
+	if kbForGate != nil && kbForGate.ApprovalEnabled {
+		decision, submitted, gateErr := h.gateDeleteForApproval(c, kbForGate, []*types.Knowledge{knowledge}, "")
+		if gateErr != nil {
+			if tryRespondApprovalRequired(c, gateErr) {
+				return
+			}
+			c.Error(gateErr)
+			return
+		}
+		if submitted {
+			respondApprovalRequired(c, decision.RequestID, decision.BatchID)
+			return
+		}
+	}
+
 	// Reuse the batch async pipeline so single-item delete shares the same
 	// hardening (asynq retries, business-aware queue routing, marking-as-deleting
 	// inside the worker) as BatchDeleteKnowledge / ClearKnowledgeBaseContents.
@@ -2082,6 +2176,26 @@ func (h *KnowledgeHandler) BatchDeleteKnowledge(c *gin.Context) {
 		}
 	}
 
+	// Content approval: one batch-grouped request per document.
+	var kbForGate *types.KnowledgeBase
+	if h.kbService != nil {
+		kbForGate, _ = h.kbService.GetKnowledgeBaseByID(ctx, kbID)
+	}
+	if kbForGate != nil && kbForGate.ApprovalEnabled {
+		decision, submitted, gateErr := h.gateDeleteForApproval(c, kbForGate, knowledgeList, "")
+		if gateErr != nil {
+			if tryRespondApprovalRequired(c, gateErr) {
+				return
+			}
+			c.Error(gateErr)
+			return
+		}
+		if submitted {
+			respondApprovalRequired(c, decision.RequestID, decision.BatchID)
+			return
+		}
+	}
+
 	taskID, err := h.enqueueKnowledgeListDelete(ctx, effectiveTenantID, kbID, ids)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to enqueue batch knowledge delete task: %v", err)
@@ -2158,6 +2272,26 @@ func (h *KnowledgeHandler) ClearKnowledgeBaseContents(c *gin.Context) {
 			return
 		}
 		knowledgeIDs = append(knowledgeIDs, knowledge.ID)
+	}
+
+	// Content approval: clearing the KB becomes one batch of delete requests.
+	var kbForGate *types.KnowledgeBase
+	if h.kbService != nil {
+		kbForGate, _ = h.kbService.GetKnowledgeBaseByID(ctx, kbID)
+	}
+	if kbForGate != nil && kbForGate.ApprovalEnabled {
+		decision, submitted, gateErr := h.gateDeleteForApproval(c, kbForGate, knowledgeList, "")
+		if gateErr != nil {
+			if tryRespondApprovalRequired(c, gateErr) {
+				return
+			}
+			c.Error(gateErr)
+			return
+		}
+		if submitted {
+			respondApprovalRequired(c, decision.RequestID, decision.BatchID)
+			return
+		}
 	}
 
 	taskID, err := h.enqueueKnowledgeListDelete(ctx, effectiveTenantID, kbID, knowledgeIDs)
@@ -2547,7 +2681,9 @@ func (h *KnowledgeHandler) UpdateKnowledge(c *gin.Context) {
 		knowledge.DescriptionSpecified = true
 	}
 
-	if err := h.kgService.UpdateKnowledge(effCtx, &knowledge); err != nil {
+	if err := h.kgService.UpdateKnowledge(effCtx, &knowledge); tryRespondApprovalRequired(c, err) {
+		return
+	} else if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		var appErr *errors.AppError
 		if goerrors.As(err, &appErr) {
@@ -2655,6 +2791,9 @@ func (h *KnowledgeHandler) UpdateManualKnowledge(c *gin.Context) {
 	}
 
 	knowledge, err := h.kgService.UpdateManualKnowledge(effCtx, id, &req)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		if appErr, ok := errors.IsAppError(err); ok {
 			c.Error(appErr)
@@ -2967,7 +3106,9 @@ func (h *KnowledgeHandler) UpdateKnowledgeTagBatch(c *gin.Context) {
 		}
 	}
 
-	if err := h.kgService.UpdateKnowledgeTagBatch(ctx, authorizedKBID, req.Updates); err != nil {
+	if err := h.kgService.UpdateKnowledgeTagBatch(ctx, authorizedKBID, req.Updates); tryRespondApprovalRequired(c, err) {
+		return
+	} else if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(err)
 		return
@@ -3026,6 +3167,9 @@ func (h *KnowledgeHandler) UpdateImageInfo(c *gin.Context) {
 
 	logger.Infof(ctx, "Updating knowledge chunk, knowledge ID: %s, chunk ID: %s", id, chunkID)
 	err = h.kgService.UpdateImageInfo(effCtx, id, chunkID, secutils.SanitizeForLog(request.ImageInfo))
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		var appErr *errors.AppError
@@ -3380,6 +3524,49 @@ func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 		logger.Errorf(ctx, "MoveKnowledge: failed to marshal payload: %v", err)
 		c.Error(errors.NewInternalServerError("Failed to create task"))
 		return
+	}
+
+	// Content approval: cross-KB moves of documents in an approval-enabled
+	// source KB become batch-grouped move requests before any task is enqueued.
+	if sourceKB != nil && sourceKB.ApprovalEnabled && h.approvalGate != nil {
+		rows, rowErr := h.kgService.GetKnowledgeBatch(ctx, sourceKB.TenantID, req.KnowledgeIDs)
+		if rowErr != nil {
+			c.Error(errors.NewInternalServerError("Failed to load knowledge rows"))
+			return
+		}
+		var firstDecision *types.ApprovalDecision
+		for _, row := range rows {
+			base := row.UpdatedAt
+			d, gateErr := h.approvalGate.CheckAndSubmit(ctx, &types.ApprovalMutationCommand{
+				KB:                sourceKB,
+				Operation:         types.ApprovalOpMoveKB,
+				TargetKnowledgeID: row.ID,
+				TargetTitle:       row.Title,
+				FolderPath:        row.FolderPath,
+				Payload: types.ApprovalMoveKBPayload{
+					KnowledgeID: row.ID,
+					TargetKBID:  req.TargetKBID,
+					Mode:        req.Mode,
+				},
+				BeforeSnapshot: map[string]any{"source_kb": req.SourceKBID, "target_kb": req.TargetKBID},
+				BaseUpdatedAt:  &base,
+				BatchID:        firstDecisionForBatch(firstDecision),
+			})
+			if gateErr != nil {
+				if tryRespondApprovalRequired(c, gateErr) {
+					return
+				}
+				c.Error(gateErr)
+				return
+			}
+			if d != nil && d.Submitted && firstDecision == nil {
+				firstDecision = d
+			}
+		}
+		if firstDecision != nil {
+			respondApprovalRequired(c, firstDecision.RequestID, firstDecision.BatchID)
+			return
+		}
 	}
 
 	// Enqueue move task

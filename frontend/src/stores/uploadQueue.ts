@@ -149,7 +149,7 @@ export function createUploadQueue(items: UploadItem[], batches: UploadBatch[], d
     // Outlived clear(): the row is gone from the panel, but a file that still
     // made it (clear() lets fully sent files finish) is new in the list.
     if (startedIn !== generation) {
-      if (!aborted && classifyUploadResult(result).kind === 'uploaded') {
+      if (!aborted && classifyUploadResult(result).kind !== 'failed') {
         deps.onTransferEnd(batch.kbId, { uploaded: true, settled: !isBusy(batch.kbId) })
       }
       return
@@ -168,6 +168,12 @@ export function createUploadQueue(items: UploadItem[], batches: UploadBatch[], d
         item.parseStatus = outcome.parseStatus || 'pending'
         payloads.delete(item.id)
         schedulePoll()
+      } else if (outcome.kind === 'pendingApproval') {
+        // Content approval: the file was staged for review; there is no
+        // knowledge row yet, so no parse polling and no retry.
+        item.transfer = 'pendingApproval'
+        item.loaded = item.size
+        payloads.delete(item.id)
       } else if (outcome.kind === 'duplicate') {
         item.transfer = 'duplicate'
         item.knowledgeId = outcome.knowledgeId

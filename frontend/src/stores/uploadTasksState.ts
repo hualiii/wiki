@@ -5,8 +5,10 @@
  * start next. Kept pure so the store stays a thin reactive shell over them.
  */
 
-/** Client-side life of one file's HTTP upload. */
-export type TransferStatus = 'queued' | 'uploading' | 'uploaded' | 'failed' | 'duplicate' | 'cancelled'
+/** Client-side life of one file's HTTP upload. `pendingApproval` marks a file
+ * the backend converted into a content-approval request: it never becomes a
+ * knowledge row until a reviewer approves it. */
+export type TransferStatus = 'queued' | 'uploading' | 'uploaded' | 'failed' | 'duplicate' | 'cancelled' | 'pendingApproval'
 
 export interface UploadItem {
   id: string
@@ -41,6 +43,7 @@ export type ItemPhase =
   | 'failed'
   | 'duplicate'
   | 'cancelled'
+  | 'pendingApproval'
 
 export type UploadStage = 'uploading' | 'parsing' | 'done'
 
@@ -56,6 +59,8 @@ export function itemPhase(item: UploadItem): ItemPhase {
       return 'duplicate'
     case 'cancelled':
       return 'cancelled'
+    case 'pendingApproval':
+      return 'pendingApproval'
   }
   switch (item.parseStatus) {
     // finalizing means the document is already searchable; summary / question /
@@ -90,8 +95,9 @@ export interface UploadSummary {
   ready: number
   failed: number
   duplicate: number
+  pendingApproval: number
   cancelled: number
-  /** Items whose transfer settled (uploaded, failed or duplicate). */
+  /** Items whose transfer settled (uploaded, failed, duplicate, pendingApproval). */
   transferSettled: number
   /** Items still meant to be transferred (everything except transfer-cancelled). */
   transferTotal: number
@@ -121,6 +127,7 @@ export function summarizeItems(items: readonly UploadItem[]): UploadSummary {
     ready: 0,
     failed: 0,
     duplicate: 0,
+    pendingApproval: 0,
     cancelled: 0,
     transferSettled: 0,
     transferTotal: 0,
@@ -155,7 +162,12 @@ export function summarizeItems(items: readonly UploadItem[]): UploadSummary {
     }
     summary.transferTotal++
     summary.totalBytes += item.size
-    if (item.transfer === 'uploaded' || item.transfer === 'failed' || item.transfer === 'duplicate') {
+    if (
+      item.transfer === 'uploaded' ||
+      item.transfer === 'failed' ||
+      item.transfer === 'duplicate' ||
+      item.transfer === 'pendingApproval'
+    ) {
       summary.transferSettled++
       summary.loadedBytes += item.size
       if (item.transfer !== 'failed') summary.sentBytes += item.size
@@ -176,7 +188,7 @@ export function summarizeItems(items: readonly UploadItem[]): UploadSummary {
       ready: summary.ready / denominator,
       active: (summary.parsing + inFlightUnits) / denominator,
       failed: summary.failed / denominator,
-      duplicate: summary.duplicate / denominator,
+      duplicate: (summary.duplicate + summary.pendingApproval) / denominator,
     }
   }
   return summary
@@ -217,6 +229,7 @@ export function pickNextToStart<T extends UploadItem>(
 export type UploadOutcome =
   | { kind: 'uploaded'; knowledgeId?: string; parseStatus?: string }
   | { kind: 'duplicate'; knowledgeId?: string; message?: string }
+  | { kind: 'pendingApproval'; approvalRequestId?: string; message?: string }
   | { kind: 'failed'; message?: string }
 
 /**
@@ -228,6 +241,9 @@ export function classifyUploadResult(result: any): UploadOutcome {
   const code = result?.code ?? result?.error?.code
   if (code === 'duplicate_file') {
     return { kind: 'duplicate', knowledgeId: result?.data?.id, message: result?.message }
+  }
+  if (result?.success === true && result?.data?.approval_required === true) {
+    return { kind: 'pendingApproval', approvalRequestId: result?.data?.approval_request_id, message: result?.data?.message }
   }
   if (result?.success === true) {
     return { kind: 'uploaded', knowledgeId: result?.data?.id, parseStatus: result?.data?.parse_status }

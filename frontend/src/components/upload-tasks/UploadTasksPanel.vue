@@ -33,7 +33,10 @@ watch(visible, shown => {
   if (!shown) hovering.value = false
 })
 
-const issueCount = computed(() => summary.value.failed + summary.value.duplicate + summary.value.cancelled)
+// 待审批的文件已成功提交到审批流程，不属于「未成功」。
+const issueCount = computed(
+  () => summary.value.failed + summary.value.duplicate + summary.value.cancelled
+)
 const isUploading = computed(() => summary.value.stage === 'uploading')
 const pendingTransfers = computed(() => summary.value.waiting + summary.value.uploading)
 const parseSettled = computed(() => summary.value.uploaded - summary.value.parsing)
@@ -102,8 +105,17 @@ const headline = computed(() => {
   if (s.stage === 'parsing') {
     return t('uploadTasks.titleParsing', { done: parseSettled.value, total: s.uploaded })
   }
-  if (s.ready === 0 && s.failed + s.duplicate === 0) return t('uploadTasks.titleCancelled')
-  if (issueCount.value === 0) return t('uploadTasks.titleDone')
+  // 整批都进入审批流程：专用文案，避免「已取消/未成功」歧义。
+  if (s.pendingApproval > 0 && s.ready + s.failed + s.duplicate === 0) {
+    return t('uploadTasks.titlePendingApproval', { count: s.pendingApproval })
+  }
+  if (s.ready === 0 && s.failed + s.duplicate === 0 && s.pendingApproval === 0) {
+    return t('uploadTasks.titleCancelled')
+  }
+  if (issueCount.value === 0 && s.pendingApproval === 0) return t('uploadTasks.titleDone')
+  if (issueCount.value === 0) {
+    return t('uploadTasks.titleDoneWithApproval', { ok: s.ready, count: s.pendingApproval })
+  }
   return t('uploadTasks.titleDoneWithIssues', { ok: s.ready, bad: issueCount.value })
 })
 
@@ -124,7 +136,12 @@ const badge = computed<{ tone: BadgeTone; icon: string; ring: number | null }>((
   if (s.stage === 'parsing') {
     return { tone: 'brand', icon: 'file-search', ring: s.uploaded > 0 ? parseSettled.value / s.uploaded : 0 }
   }
-  if (s.ready === 0 && s.failed + s.duplicate === 0) return { tone: 'neutral', icon: 'close', ring: null }
+  if (s.pendingApproval > 0 && s.ready + s.failed + s.duplicate === 0) {
+    return { tone: 'brand', icon: 'secured', ring: null }
+  }
+  if (s.ready === 0 && s.failed + s.duplicate === 0 && s.pendingApproval === 0) {
+    return { tone: 'neutral', icon: 'close', ring: null }
+  }
   if (issueCount.value > 0) return { tone: 'warning', icon: 'error', ring: null }
   return { tone: 'success', icon: 'check', ring: null }
 })
@@ -146,6 +163,7 @@ const legend = computed(() => {
     { key: 'waiting', label: t('uploadTasks.legend.waiting'), count: s.waiting },
     { key: 'failed', label: t('uploadTasks.legend.failed'), count: s.failed },
     { key: 'duplicate', label: t('uploadTasks.legend.duplicate'), count: s.duplicate },
+    { key: 'pendingApproval', label: t('uploadTasks.legend.pendingApproval'), count: s.pendingApproval },
   ].filter(entry => entry.count > 0)
 })
 

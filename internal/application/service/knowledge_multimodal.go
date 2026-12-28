@@ -56,9 +56,32 @@ func (s *knowledgeService) UpdateImageInfo(
 	chunkID string,
 	imageInfo string,
 ) error {
-	knowledge, _, err := loadKnowledgeWrite(ctx, s.repo, s.kbService, knowledgeID)
+	knowledge, kb, err := loadKnowledgeWrite(ctx, s.repo, s.kbService, knowledgeID)
 	if err != nil {
 		return err
+	}
+	// Content approval: image caption/OCR corrections are content edits.
+	{
+		base := knowledge.UpdatedAt
+		decision, submitted, gateErr := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:                kb,
+			Operation:         types.ApprovalOpUpdateImageInfo,
+			TargetKnowledgeID: knowledge.ID,
+			TargetTitle:       knowledge.Title,
+			FolderPath:        knowledge.FolderPath,
+			Payload: types.ApprovalUpdateImageInfoPayload{
+				ChunkID:   chunkID,
+				ImageInfo: imageInfo,
+			},
+			BeforeSnapshot: map[string]any{"chunk_id": chunkID},
+			BaseUpdatedAt:  &base,
+		}, "image info update")
+		if gateErr != nil {
+			return gateErr
+		}
+		if submitted {
+			return approvalRequiredError(decision, "图片信息修正已提交审批，通过后生效")
+		}
 	}
 	imageInfo = common.CleanInvalidUTF8(imageInfo)
 	var images []*types.ImageInfo

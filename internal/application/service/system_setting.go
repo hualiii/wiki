@@ -135,6 +135,37 @@ var registry = map[string]settingSpec{
 		Description: "是否允许 Docker 沙箱后端。本机 docker.sock 等同宿主机 root，默认关闭。" +
 			"仅系统管理员可打开；打开后立即生效，无需重启。私有化单机且已挂载 daemon socket，或配置了带 TLS 的远程 tcp:// 时再启用。",
 	},
+	// 知识库审批钉钉机器人：填入自定义机器人 webhook 后即启用推送。
+	"dingtalk.notify.webhook_url": {
+		Type:     "string",
+		EnvName:  "DINGTALK_NOTIFY_WEBHOOK_URL",
+		Default:  "",
+		Category: "approval",
+		Description: "钉钉群自定义机器人 Webhook 地址。配置后，知识库审批的提交/通过/驳回/执行结果/超时提醒会推送到对应钉钉群。" +
+			"获取方式：钉钉群设置 → 智能群助手 → 添加机器人 → 自定义机器人（安全设置建议选“加签”）。",
+	},
+	"dingtalk.notify.webhook_secret": {
+		Type:     "string",
+		EnvName:  "DINGTALK_NOTIFY_WEBHOOK_SECRET",
+		Default:  "",
+		Category: "approval",
+		Description: "钉钉自定义机器人的加签密钥（SEC 开头）。机器人安全设置选择“加签”时必填；留空则不加签。",
+	},
+	"dingtalk.notify.open_conversation_id": {
+		Type:     "string",
+		EnvName:  "DINGTALK_NOTIFY_OPEN_CONVERSATION_ID",
+		Default:  "",
+		Category: "approval",
+		Description: "（可选）钉钉群 openConversationId。配置后提交/超时提醒还会推送到该群聊；" +
+			"需要企业内部应用机器人在该群启用。留空则仅使用 Webhook/1:1 私聊。",
+	},
+	"dingtalk.notify.robot_code": {
+		Type:     "string",
+		EnvName:  "DINGTALK_NOTIFY_ROBOT_CODE",
+		Default:  "",
+		Category: "approval",
+		Description: "（可选）机器人编码。企业内部应用机器人默认等于应用的 Client ID（AppKey），留空即可。",
+	},
 	"auth.registration_mode": {
 		Type:     "string",
 		EnvName:  "", // No env fallback — handler passes cfg.Auth.RegistrationMode as default

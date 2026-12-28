@@ -1047,7 +1047,13 @@ const folderOptions = computed(() => {
 const moveKnowledgeIntoFolder = async (ids: string[], folderPath: string) => {
   if (!kbId.value || ids.length === 0) return;
   try {
-    await moveKnowledgeToFolder(kbId.value, ids, folderPath);
+    const moveRes: any = await moveKnowledgeToFolder(kbId.value, ids, folderPath);
+    if (moveRes?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      clearSelection();
+      batchMode.value = false;
+      return;
+    }
     MessagePlugin.success(t('knowledgeBase.moveToFolder.success', { count: ids.length }));
     clearSelection();
     batchMode.value = false;
@@ -1067,6 +1073,10 @@ const handleFolderRename = async ({ from, to }: { from: string; to: string }) =>
   }
   try {
     const res: any = await renameKnowledgeFolder(kbId.value, from, to);
+    if (res?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     const movedCount = res?.data?.moved_count ?? 0;
     if (movedCount === 0) {
       MessagePlugin.warning(t('knowledgeBase.folderTree.renameFailed'));
@@ -1807,6 +1817,12 @@ const handleMoveConfirm = async () => {
       target_kb_id: moveSelectedTargetId.value,
       mode: moveMode.value,
     });
+    if (res?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      moveSubmitting.value = false;
+      moveMenuMode.value = 'normal';
+      return;
+    }
     const taskId = res.data?.task_id;
     MessagePlugin.info(t('knowledgeBase.moveStarted'));
     // Close the card menu
@@ -1943,6 +1959,12 @@ const executeUrlImport = async (
       tag_ids: tagIdsToUpload,
       process_config: processConfig,
     });
+    // Content approval: the URL was staged for review, not imported. Skip the
+    // list-refresh event so the doc list stays unchanged.
+    if (responseData?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      return;
+    }
     window.dispatchEvent(new CustomEvent('knowledgeFileUploaded', {
       detail: { kbId: targetKbId },
     }));
@@ -2344,6 +2366,17 @@ const deleteKnowledgeDocuments = async (
       MessagePlugin.error(res?.message || t('knowledgeBase.batchDeleteFailed'));
       return;
     }
+    // Content approval: the delete became a review request. The document
+    // stays visible and searchable; skip the deletion polling entirely.
+    if (res?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.deleteSubmittedToast'));
+      if (batch) {
+        clearSelection();
+        batchMode.value = false;
+      }
+      batchDeleting.value = false;
+      return;
+    }
     submitted = true;
     MessagePlugin.info(t('knowledgeBase.deleteSubmitted'));
     if (batch) {
@@ -2411,7 +2444,14 @@ const onBatchTagConfirm = async (tagIds: string[]) => {
   }
   batchTagging.value = true;
   try {
-    await updateKnowledgeTagBatch({ updates: updateMap });
+    const tagRes: any = await updateKnowledgeTagBatch({ updates: updateMap });
+    if (tagRes?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      batchTagDialogVisible.value = false;
+      clearSelection();
+      batchMode.value = false;
+      return;
+    }
     MessagePlugin.success(t('knowledgeBase.batchTagSuccess', { count: ids.length }));
     batchTagDialogVisible.value = false;
     clearSelection();
@@ -2560,6 +2600,12 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                   {{ kbInfo.name }}
                 </template>
               </button>
+              <t-tooltip v-if="kbInfo?.approval_enabled" :content="$t('kbSettings.approval.tip')" placement="bottom">
+                <span class="kb-approval-chip">
+                  <t-icon name="secured" size="14px" />
+                  <span>{{ $t('kbSettings.approval.label') }}</span>
+                </span>
+              </t-tooltip>
               <t-icon name="chevron-right" class="breadcrumb-separator" />
               <div class="kb-view-tabs" role="tablist" :aria-label="$t('knowledgeEditor.wikiBrowser.viewTabs')">
                 <t-tooltip v-for="tab in kbViewTabs" :key="tab.key" :content="tab.tip" placement="bottom">
@@ -3430,7 +3476,19 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
     margin-left: 4px;
   }
 
-  .document-breadcrumb {
+  .kb-approval-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--td-brand-color);
+  background: color-mix(in srgb, var(--td-brand-color) 10%, transparent);
+  white-space: nowrap;
+}
+
+.document-breadcrumb {
     display: flex;
     align-items: center;
     flex-wrap: wrap;

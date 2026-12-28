@@ -1,6 +1,7 @@
 package errors
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -55,6 +56,13 @@ const (
 	// image/audio import) from retryable ingest failures without parsing
 	// message text. HTTP semantics are identical to a bad request.
 	ErrImportPrerequisiteMissing ErrorCode = 2400
+
+	// Knowledge base content approval errors (2500-2599).
+	// ErrApprovalRequired is returned by the approval gate when a KB has
+	// content approval enabled: the mutation was NOT executed, it was
+	// recorded as a pending approval request. HTTP 202 signals "accepted,
+	// awaiting review"; callers must never treat it as a completed write.
+	ErrApprovalRequired ErrorCode = 2500
 
 	// Add more error codes here
 )
@@ -145,6 +153,48 @@ func NewConflictError(message string) *AppError {
 		Message:  message,
 		HTTPCode: http.StatusConflict,
 	}
+}
+
+// NewApprovalRequiredError creates the approval-gate error: the mutation was
+// converted into a pending approval request instead of being executed.
+// requestID/batchID identify the created request(s); batchID may be empty.
+func NewApprovalRequiredError(message, requestID, batchID string) *AppError {
+	return NewApprovalRequiredErrorWithStatus(message, requestID, batchID, "pending")
+}
+
+// NewApprovalRequiredErrorWithStatus additionally records the post-submission
+// status ("pending", or "approved" for auto-approved submissions) so callers
+// can tailor their messaging without re-fetching the request.
+func NewApprovalRequiredErrorWithStatus(message, requestID, batchID, status string) *AppError {
+	details := map[string]string{}
+	if requestID != "" {
+		details["approval_request_id"] = requestID
+	}
+	if batchID != "" {
+		details["approval_batch_id"] = batchID
+	}
+	if status != "" {
+		details["approval_status"] = status
+	}
+	return &AppError{
+		Code:     ErrApprovalRequired,
+		Message:  message,
+		Details:  details,
+		HTTPCode: http.StatusAccepted,
+	}
+}
+
+// ApprovalRequiredDetails extracts the approval request identifiers from an
+// approval-required error. ok is false for any other error.
+func ApprovalRequiredDetails(err error) (requestID, batchID, status string, ok bool) {
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Code != ErrApprovalRequired {
+		return "", "", "", false
+	}
+	if m, isMap := appErr.Details.(map[string]string); isMap {
+		return m["approval_request_id"], m["approval_batch_id"], m["approval_status"], true
+	}
+	return "", "", "", true
 }
 
 // NewTooManyRequestsError creates a 429 error, used by quota-style

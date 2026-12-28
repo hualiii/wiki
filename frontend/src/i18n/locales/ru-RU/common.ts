@@ -290,6 +290,7 @@ export default {
     upload: 'Загрузить файл'
   },
   common: {
+    search: 'Поиск',
     add: 'Добавить',
     me: 'Я',
     confirm: 'Подтвердить',
@@ -640,6 +641,7 @@ export default {
     knowledgeBase: 'База знаний',
     agents: 'Агенты',
     automations: 'Автоматизации',
+    approvals: 'Центр согласования',
     artifacts: 'Артефакты',
     organizations: 'Общие пространства',
     newChat: 'Новый диалог',

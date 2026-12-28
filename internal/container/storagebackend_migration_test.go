@@ -23,6 +23,7 @@ func TestMigrateLegacyStorageBackends(t *testing.T) {
     profile_config TEXT,
     generated_profile TEXT,
 		id TEXT PRIMARY KEY, tenant_id INTEGER, storage_provider_config TEXT,
+		approval_enabled BOOLEAN NOT NULL DEFAULT 0,
 		storage_backend_id TEXT, cos_config TEXT, updated_at DATETIME, deleted_at DATETIME
 	)`).Error)
 	require.NoError(t, db.AutoMigrate(&types.StorageBackend{}))

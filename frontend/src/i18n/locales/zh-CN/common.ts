@@ -290,6 +290,7 @@ export default {
     upload: '上传文件'
   },
   common: {
+    search: '搜索',
     add: '添加',
     me: '我',
     confirm: '确认',
@@ -640,6 +641,7 @@ export default {
     knowledgeBase: '知识库',
     agents: '智能体',
     automations: '自动化',
+    approvals: '审批中心',
     artifacts: '产物',
     organizations: '共享空间',
     newChat: '新对话',

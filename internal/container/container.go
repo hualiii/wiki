@@ -178,6 +178,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewAuditLogRepository))
 	must(container.Provide(repository.NewKnowledgeBaseRepository))
 	must(container.Provide(repository.NewKnowledgeRepository))
+	must(container.Provide(repository.NewKnowledgeApprovalRepository))
 	must(container.Provide(repository.NewKnowledgeSpanRepository))
 	must(container.Provide(repository.NewChunkRepository))
 	must(container.Provide(repository.NewKnowledgeTagRepository))
@@ -286,6 +287,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		container.Provide(service.NewKBShareService),
 	) // KBShareService must be registered before KnowledgeService and KnowledgeTagService
 	must(container.Provide(service.NewAgentShareService))
+	must(container.Provide(service.NewDingTalkApprovalNotifier))
+	must(container.Provide(service.NewKnowledgeApprovalGate))
 	must(container.Provide(service.NewKnowledgeService))
 	must(container.Provide(service.NewSpanTracker))
 	must(container.Provide(service.NewChunkService))
@@ -331,6 +334,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewCustomAgentService))
 	must(container.Provide(service.NewUserResourceFavoriteService))
 	must(container.Provide(service.NewWikiPageService))
+	must(container.Provide(service.NewContentApprovalService))
 	must(container.Provide(service.NewWikiRecoveryService))
 	must(container.Provide(service.NewWikiIngestService, dig.Name("wikiIngest")))
 	must(container.Provide(service.NewWikiLintService))
@@ -711,6 +715,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewKnowledgeBaseHandler))
 	must(container.Provide(handler.NewGraphSearchHandler))
 	must(container.Provide(handler.NewKnowledgeHandler))
+	must(container.Provide(handler.NewContentApprovalHandler))
 	must(container.Provide(handler.NewChunkHandler))
 	must(container.Provide(handler.NewFAQHandler))
 	must(container.Provide(handler.NewTagHandler))
@@ -856,6 +861,11 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// persistence succeeded immediately before trigger enqueue failed). Re-arm
 	// them only after the matching handlers are ready.
 	must(container.Invoke(recoverPendingWikiTasks))
+
+	// Content-approval sweep: a container-owned ticker (works in both asynq
+	// and Lite modes) re-drives lost enqueues, recovers dead workers, sends
+	// SLA reminders and cleans staged attachments.
+	must(container.Invoke(startApprovalSweeper))
 
 	// BrowserSkill is registered when its manager is constructed, which is
 	// early, so reverse-order cleanup would run it last. Force the manager
@@ -2343,6 +2353,31 @@ func startTenantSkillReaper(svc *service.TenantSkillService, cleaner interfaces.
 
 // startForkSnapshotReaper collects snapshots of forks that were never opened.
 // Best-effort: a wiring gap is logged but does NOT abort the container.
+// startApprovalSweeper runs the content-approval sweep on a fixed interval.
+// Best-effort: startup failures are logged, never abort the container.
+func startApprovalSweeper(svc interfaces.ContentApprovalService, cleaner interfaces.ResourceCleaner) {
+	if svc == nil || cleaner == nil {
+		return
+	}
+	stop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(service.ApprovalSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				_ = svc.SweepOnce(context.Background())
+			case <-stop:
+				return
+			}
+		}
+	}()
+	cleaner.RegisterWithName("ApprovalSweeper", func() error {
+		close(stop)
+		return nil
+	})
+}
+
 func startForkSnapshotReaper(reaper *service.ForkSnapshotReaper, cleaner interfaces.ResourceCleaner) {
 	if reaper == nil {
 		logger.Warnf(context.Background(), "[Container] fork snapshot reaper unavailable")

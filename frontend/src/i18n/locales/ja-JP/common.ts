@@ -50,6 +50,7 @@ export default {
     knowledgeBase: 'ナレッジベース',
     agents: 'エージェント',
     automations: 'オートメーション',
+    approvals: '承認センター',
     artifacts: '成果物',
     organizations: '共有スペース',
     newChat: '新しいチャット',
@@ -355,6 +356,7 @@ export default {
     sharedTooltip: '共有スペース経由で外部ワークスペースからアクセス'
   },
   common: {
+    search: '検索',
     add: '追加',
     me: '自分',
     confirm: '確認',

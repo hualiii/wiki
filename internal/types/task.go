@@ -83,6 +83,7 @@ var queueDefinitions = []QueueDefinition{
 	{Name: QueueMaintenance, Pool: WorkerPoolMaintenance, Weight: 1, TaskTypes: []string{
 		TypeFAQImport, TypeKBClone, TypeIndexDelete, TypeKBDelete,
 		TypeKnowledgeListDelete, TypeKnowledgeListReparse, TypeKnowledgeListReembed, TypeKnowledgeMove,
+		TypeApprovalApply,
 	}},
 	{Name: QueueWiki, Pool: WorkerPoolWiki, Weight: 1, TaskTypes: []string{TypeWikiIngest, TypeWikiFinalize}},
 }
@@ -256,7 +257,22 @@ const (
 	TypeTemporaryDocumentProcess = "temporary_document:process" // 会话临时文档解析任务
 	// TypeMemoryExtract 长期记忆抽取任务（会话轮次防抖后异步执行）
 	TypeMemoryExtract = "memory:extract"
+	TypeApprovalApply = "approval:apply" // 审批通过后的正式执行任务
 )
+
+// ApprovalApplyPayload carries one approved request into the executor.
+type ApprovalApplyPayload struct {
+	TracingContext
+	// RequestID is the approved approval request.
+	RequestID string `json:"request_id"`
+	// TenantID scopes the execution to the source KB's workspace.
+	TenantID uint64 `json:"tenant_id"`
+	// Attempt increments on sweeper re-drives so logging can follow retries.
+	Attempt int `json:"attempt,omitempty"`
+	// Initiator preserves the applicant identity for downstream audit.
+	Initiator TaskInitiator `json:"initiator,omitempty"`
+	Language  string        `json:"language,omitempty"`
+}
 
 // MemoryExtractPayload carries everything the background distillation task
 // needs. Scope (tenant + subject) travels in the payload rather than being

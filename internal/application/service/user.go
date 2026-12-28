@@ -610,11 +610,22 @@ func (s *userService) loginWithExternalUser(
 	if err != nil && !isUserLookupNotFound(err) {
 		return nil, fmt.Errorf("failed to query user by email: %w", err)
 	}
+
 	isNewUser := false
 	if isUserLookupNotFound(err) || user == nil {
 		user, isNewUser, err = s.provisionExternalUser(ctx, userInfo, provisioning)
 		if err != nil {
 			return nil, err
+		}
+	}
+	// Persist the DingTalk enterprise userid (staffId) carried in the login
+	// claims so proactive robot pushes (approval notifications) can reach this
+	// user 1:1 later. Best-effort: a failed update never blocks the login.
+	if staffID := dingTalkStaffIDFromClaims(userInfo); staffID != "" && user != nil && user.DingTalkStaffID != staffID {
+		user.DingTalkStaffID = staffID
+		if uerr := s.userRepo.UpdateUser(ctx, user); uerr != nil {
+			ctx = context.Background()
+			logger.Warnf(ctx, "Persist dingtalk staff id for user %s: %v", user.ID, uerr)
 		}
 	}
 
@@ -2330,4 +2341,17 @@ func isUserLookupNotFound(err error) bool {
 		return false
 	}
 	return errors.Is(err, apprepo.ErrUserNotFound) || strings.Contains(strings.ToLower(err.Error()), "user not found")
+}
+
+// dingTalkStaffIDFromClaims extracts the enterprise userid from the login
+// claims set by the DingTalk callback handler.
+func dingTalkStaffIDFromClaims(userInfo *types.OIDCUserInfo) string {
+	if userInfo == nil || userInfo.Claims == nil {
+		return ""
+	}
+	if provider, _ := userInfo.Claims["provider"].(string); provider != "dingtalk" {
+		return ""
+	}
+	v, _ := userInfo.Claims["corp_user"].(string)
+	return strings.TrimSpace(v)
 }

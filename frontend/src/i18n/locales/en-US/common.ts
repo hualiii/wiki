@@ -50,6 +50,7 @@ export default {
     knowledgeBase: 'Knowledge Base',
     agents: 'Agents',
     automations: 'Automations',
+    approvals: 'Approvals',
     artifacts: 'Artifacts',
     organizations: 'Shared Spaces',
     newChat: 'New Chat',
@@ -355,6 +356,7 @@ export default {
     sharedTooltip: 'Accessed from an external workspace via a shared space'
   },
   common: {
+    search: 'Search',
     add: 'Add',
     me: 'Me',
     confirm: 'Confirm',

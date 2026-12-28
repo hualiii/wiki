@@ -23,7 +23,7 @@ func TestExistingLongKnowledgeBaseNameRemainsEditable(t *testing.T) {
 	svc := newPR3KBService(repo, &fakeRegistry{registered: map[string]struct{}{}}, &fakeOwnership{})
 	name := strings.Repeat("文", 256)
 	repo.rows["legacy"] = &types.KnowledgeBase{ID: "legacy", TenantID: 1, Name: name}
-	updated, err := svc.UpdateKnowledgeBase(ctxWithTenant(1), "legacy", name, "new description", nil, nil)
+	updated, err := svc.UpdateKnowledgeBase(ctxWithTenant(1), "legacy", name, "new description", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, name, updated.Name)
 	require.Equal(t, "new description", updated.Description)
@@ -89,7 +89,7 @@ func TestKnowledgeBaseNameLengthIsCheckedInCharacters(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.UpdateKnowledgeBase(ctxWithTenant(1), created.ID, strings.Repeat("a", 256), "", nil, nil)
+	_, err = svc.UpdateKnowledgeBase(ctxWithTenant(1), created.ID, strings.Repeat("a", 256), "", nil, nil, nil)
 	requireNameRejected(t, err)
 	require.Equal(t, strings.Repeat("文", 255), repo.rows[created.ID].Name)
 }

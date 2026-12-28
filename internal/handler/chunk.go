@@ -237,6 +237,9 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 	}
 
 	chunk, err = h.service.UpdateDocumentChunk(ctx, chunk.ID, req.Content, req.IsEnabled, req.ExpectedRevision)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		if stderrors.Is(err, service.ErrChunkRevisionConflict) {
@@ -330,6 +333,9 @@ func (h *ChunkHandler) RevertChunk(c *gin.Context) {
 		return
 	}
 	updated, err := h.service.RevertDocumentChunk(c.Request.Context(), chunk.ID, *req.Revision, req.ExpectedRevision)
+	if tryRespondApprovalRequired(c, err) {
+		return
+	}
 	if stderrors.Is(err, service.ErrChunkRevisionConflict) {
 		c.Error(errors.NewConflictError("Chunk was modified by another user; refresh and retry"))
 		return

@@ -30,6 +30,8 @@ const action = computed<RowAction | null>(() => {
       return 'cancel'
     case 'saving':
       return null
+    case 'pendingApproval':
+      return null
     case 'failed':
     case 'cancelled':
       if (item.transfer === 'failed' || item.transfer === 'cancelled') return 'retry'
@@ -70,6 +72,8 @@ const meta = computed(() => {
     }
     case 'duplicate':
       return t('uploadTasks.phaseDuplicate')
+    case 'pendingApproval':
+      return t('uploadTasks.phasePendingApproval')
     case 'cancelled':
       return t(item.parseStatus === 'deleted' ? 'uploadTasks.phaseDeleted' : 'uploadTasks.phaseCancelled')
   }
@@ -111,6 +115,7 @@ const handleRowClick = () => {
         <t-icon v-else-if="phase === 'ready'" name="check-circle-filled" />
         <t-icon v-else-if="phase === 'failed'" name="error-circle-filled" />
         <t-icon v-else-if="phase === 'duplicate'" name="info-circle-filled" />
+        <t-icon v-else-if="phase === 'pendingApproval'" name="secured" />
         <t-icon v-else name="minus-circle" />
       </span>
       <button

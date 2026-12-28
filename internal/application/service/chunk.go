@@ -32,6 +32,7 @@ type chunkService struct {
 	chunkRepository interfaces.ChunkRepository // Repository for chunk data persistence
 	knowledgeRepo   interfaces.KnowledgeRepository
 	kbRepository    interfaces.KnowledgeBaseRepository
+	approvalGate    interfaces.KnowledgeApprovalGate
 	modelService    interfaces.ModelService
 	retrieveEngine  interfaces.RetrieveEngineRegistry
 	ownership       retriever.TenantStoreOwnership
@@ -55,6 +56,7 @@ func NewChunkService(
 	ownership retriever.TenantStoreOwnership,
 	task interfaces.TaskEnqueuer,
 	spanTracker SpanTracker,
+	approvalGate interfaces.KnowledgeApprovalGate,
 ) interfaces.ChunkService {
 	return &chunkService{
 		chunkRepository: chunkRepository,
@@ -65,6 +67,7 @@ func NewChunkService(
 		ownership:       ownership,
 		task:            task,
 		spanTracker:     spanTracker,
+		approvalGate:    approvalGate,
 	}
 }
 
@@ -508,6 +511,14 @@ func (s *chunkService) UpdateDocumentChunk(
 	if chunk.ChunkType != types.ChunkTypeText && !imageText {
 		return nil, fmt.Errorf("only text, image OCR and image caption chunks can be edited")
 	}
+	// Content approval: chunk edits become reviewable commands. Reverts gate
+	// one level up in RevertDocumentChunk (op chunk_revert) and mark the
+	// context so this inner gate does not double-submit.
+	if !approvalChunkRevertScopeFromContext(ctx) {
+		if err := s.gateChunkEditForApproval(ctx, chunk, types.ApprovalOpChunkEdit, content, isEnabled, nil); err != nil {
+			return nil, err
+		}
+	}
 	saveIndexStatus := func() error {
 		return s.chunkRepository.UpdateChunkFieldsByIDs(ctx, chunk.TenantID, []string{chunk.ID},
 			map[string]interface{}{"index_status": chunk.IndexStatus})
@@ -719,9 +730,64 @@ func (s *chunkService) RevertDocumentChunk(
 	if err != nil {
 		return nil, err
 	}
+	chunk, err := s.writableChunk(ctx, chunkID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.gateChunkEditForApproval(ctx, chunk, types.ApprovalOpChunkRevert, nil, nil, &revision); err != nil {
+		return nil, err
+	}
 	content := item.Content
 	enabled := item.IsEnabled
-	return s.UpdateDocumentChunk(ctx, chunkID, &content, &enabled, expectedRevision)
+	return s.UpdateDocumentChunk(withApprovalChunkRevertScope(ctx), chunkID, &content, &enabled, expectedRevision)
+}
+
+// gateChunkEditForApproval defers one chunk mutation to the approval queue.
+func (s *chunkService) gateChunkEditForApproval(ctx context.Context, chunk *types.Chunk,
+	operation string, content *string, isEnabled *bool, revertRevision *int,
+) error {
+	kb, err := s.kbRepository.GetKnowledgeBaseByID(ctx, chunk.KnowledgeBaseID)
+	if err != nil || kb == nil {
+		return nil // KB gone or unreadable; leave the existing auth checks to fail first
+	}
+	if !kb.ApprovalEnabled {
+		return nil
+	}
+	revision := chunk.ContentRevision
+	decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGate, &types.ApprovalMutationCommand{
+		KB:                kb,
+		Operation:         operation,
+		TargetKnowledgeID: chunk.KnowledgeID,
+		TargetTitle:       chunk.KnowledgeID,
+		Payload: types.ApprovalChunkEditPayload{
+			ChunkID:        chunk.ID,
+			KnowledgeID:    chunk.KnowledgeID,
+			Content:        content,
+			IsEnabled:      isEnabled,
+			RevertRevision: revertRevision,
+		},
+		BeforeSnapshot:    map[string]any{"content": chunk.Content, "is_enabled": chunk.IsEnabled},
+		BaseChunkRevision: &revision,
+	}, "chunk "+operation)
+	if err != nil {
+		return err
+	}
+	if submitted {
+		return approvalRequiredError(decision, "分块变更已提交审批，通过后生效")
+	}
+	return nil
+}
+
+// approvalChunkRevertScopeContextKey marks nested calls from a gated revert.
+type approvalChunkRevertScopeContextKey struct{}
+
+func withApprovalChunkRevertScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, approvalChunkRevertScopeContextKey{}, true)
+}
+
+func approvalChunkRevertScopeFromContext(ctx context.Context) bool {
+	v, _ := ctx.Value(approvalChunkRevertScopeContextKey{}).(bool)
+	return v
 }
 
 // rebuildParentContent overlays manually edited child ranges on the immutable

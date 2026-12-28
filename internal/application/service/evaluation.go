@@ -321,7 +321,8 @@ func (e *EvaluationService) EvalDataset(ctx context.Context, detail *types.Evalu
 	logger.Infof(ctx, "Creating knowledge from %d passages", len(passages))
 
 	// Create knowledge base from passages (sync: wait for indexing to complete before querying)
-	knowledge, err := e.knowledgeService.CreateKnowledgeFromPassageSync(ctx, knowledgeBaseID, passages, "")
+	// Evaluation scratch KBs are system-owned; bypass the approval gate.
+	knowledge, err := e.knowledgeService.CreateKnowledgeFromPassageSync(types.WithSystemWriter(ctx), knowledgeBaseID, passages, "")
 	// The KB already exists, and a failed synchronous call can still return its
 	// partially created knowledge. Register cleanup before checking the error.
 	defer func() {

@@ -428,7 +428,10 @@ func (s *messageService) IndexMessageToKB(ctx context.Context, userQuery string,
 		}
 		ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
 		passage := fmt.Sprintf("[Session: %s]\nQ: %s\nA: %s", sessionID, userQuery, assistantAnswer)
-		knowledge, err := s.knowService.CreateKnowledgeFromPassage(ctx, cfg.KnowledgeBaseID, []string{passage}, "")
+		// The managed chat-history KB is system-owned: its writes bypass the
+		// content-approval gate (WithSystemWriter), keeping QA capture working
+		// for KBs where approval is enabled.
+		knowledge, err := s.knowService.CreateKnowledgeFromPassage(types.WithSystemWriter(ctx), cfg.KnowledgeBaseID, []string{passage}, "")
 		if err != nil {
 			return err
 		}

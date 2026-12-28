@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -89,6 +90,48 @@ func (s *knowledgeService) ReplaceKnowledgeFromDataSource(ctx context.Context, k
 	if err := s.validateKnowledgeTagIDs(plan.ctx, previous.TenantID, previous.KnowledgeBaseID, tagIDs); err != nil {
 		return nil, err
 	}
+
+	// Content approval: connector-driven replacements become reviewable
+	// commands (attachment-staged when the item carries bytes).
+	{
+		kb := plan.kbs[previous.KnowledgeBaseID]
+		if kb != nil && kb.ApprovalEnabled {
+			cmd := &types.ApprovalMutationCommand{
+				KB:                kb,
+				Operation:         types.ApprovalOpReplaceSource,
+				TargetKnowledgeID: previous.ID,
+				TargetTitle:       previous.Title,
+				FolderPath:        previous.FolderPath,
+				Payload: types.ApprovalReplaceSourcePayload{
+					FetchedItem: *item,
+					Metadata:    metadata,
+					TagIDs:      tagIDs,
+					Channel:     channel,
+				},
+				BeforeSnapshot: map[string]any{
+					"title":     previous.Title,
+					"file_name": previous.FileName,
+					"file_type": previous.FileType,
+				},
+				BaseUpdatedAt: func() *time.Time { t := previous.UpdatedAt; return &t }(),
+			}
+			if len(item.Content) > 0 {
+				cmd.Attachment = &types.ApprovalPendingAttachment{
+					Data:         item.Content,
+					FileName:     item.FileName,
+					OriginalName: item.FileName,
+				}
+			}
+			decision, submitted, gateErr := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), cmd, "connector replace")
+			if gateErr != nil {
+				return nil, gateErr
+			}
+			if submitted {
+				return nil, approvalRequiredError(decision, "变更已提交审批，通过后生效")
+			}
+		}
+	}
+
 	replacement := &knowledgeReplacement{previous: previous, metadata: metadata, tagIDs: tagIDs}
 	var created *types.Knowledge
 	if len(item.Content) > 0 {

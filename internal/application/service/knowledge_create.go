@@ -180,6 +180,43 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		return nil, err
 	}
 
+	// Content approval: defer the whole upload as a pending request. The
+	// connector replacement flow gates one level up (ReplaceKnowledgeFrom-
+	// DataSource), so replacement-driven calls skip the gate here.
+	if replacement == nil {
+		uploaded, err := file.Open()
+		if err != nil {
+			return nil, werrors.NewBadRequestError("无法读取上传文件: " + err.Error())
+		}
+		attachment, err := approvalAttachmentFromHeader(uploaded, safeFilename, "")
+		_ = uploaded.Close()
+		if err != nil {
+			return nil, werrors.NewBadRequestError("无法读取上传文件: " + err.Error())
+		}
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:        kb,
+			Operation: types.ApprovalOpCreateFile,
+			TargetTitle: safeFilename,
+			FolderPath: folderPath,
+			Payload: types.ApprovalCreateFilePayload{
+				FolderPath:       folderPath,
+				FileName:         safeFilename,
+				Metadata:         metadata,
+				CustomFileName:   customFileName,
+				TagIDs:           tagIDs,
+				Channel:          channel,
+				ProcessConfig:    processOverrides,
+			},
+			Attachment: attachment,
+		}, "file upload")
+		if err != nil {
+			return nil, err
+		}
+		if submitted {
+			return nil, approvalRequiredError(decision, "变更已提交审批，通过后生效")
+		}
+	}
+
 	// Prepare knowledge record
 	logger.Info(ctx, "Preparing knowledge record")
 	knowledge := &types.Knowledge{
@@ -421,6 +458,32 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	if tenantInfo.StorageQuota > 0 && knowledgeCreationStorageUsed(tenantInfo, replacement) >= tenantInfo.StorageQuota {
 		logger.Error(ctx, "Storage quota exceeded")
 		return nil, types.NewStorageQuotaExceededError()
+	}
+
+	// Content approval: record the URL import without fetching it. The SSRF
+	// check above runs again at execution time via the same service path.
+	if replacement == nil {
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:          kb,
+			Operation:   types.ApprovalOpCreateURL,
+			TargetTitle: title,
+			Payload: types.ApprovalCreateURLPayload{
+				URL:              url,
+				FileName:         fileName,
+				FileType:         fileType,
+				EnableMultimodel: enableMultimodel,
+				Title:            title,
+				TagIDs:           tagIDs,
+				Channel:          channel,
+				ProcessConfig:    processOverrides,
+			},
+		}, "url import")
+		if err != nil {
+			return nil, err
+		}
+		if submitted {
+			return nil, approvalRequiredError(decision, "变更已提交审批，通过后生效")
+		}
 	}
 
 	// Create knowledge record
@@ -824,6 +887,35 @@ func (s *knowledgeService) CreateKnowledgeFromManual(ctx context.Context,
 		return nil, err
 	}
 
+	// Content approval: stage the manual content as a pending request.
+	{
+		storedStatus := status
+		approvalTitle := safeTitle
+		if approvalTitle == "" {
+			approvalTitle = fmt.Sprintf("Knowledge-%s", time.Now().Format("20060102-150405"))
+		}
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:          kb,
+			Operation:   types.ApprovalOpCreateManual,
+			TargetTitle: approvalTitle,
+			Payload: types.ApprovalCreateManualPayload{
+				ManualKnowledgePayload: types.ManualKnowledgePayload{
+					Title:   safeTitle,
+					Content: cleanContent,
+					Status:  storedStatus,
+					TagIDs:  payload.TagIDs,
+					Channel: payload.Channel,
+				},
+			},
+		}, "manual create")
+		if err != nil {
+			return nil, err
+		}
+		if submitted {
+			return nil, approvalRequiredError(decision, "变更已提交审批，通过后生效")
+		}
+	}
+
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 	now := time.Now()
 	title := safeTitle
@@ -940,6 +1032,29 @@ func (s *knowledgeService) createKnowledgeFromPassageInternal(ctx context.Contex
 	if err != nil {
 		logger.Errorf(ctx, "Failed to get knowledge base: %v", err)
 		return nil, err
+	}
+
+	// Content approval: chat captures into user KBs need review too; the
+	// trusted system writers (chat history, evaluation, web-search scratch)
+	// carry the SystemWriter context marker and skip this.
+	{
+		op := types.ApprovalOpCreatePassage
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:          kb,
+			Operation:   op,
+			TargetTitle: types.ApprovalOpCreatePassage,
+			Payload: map[string]any{
+				"passages": safePassages,
+				"channel":  channel,
+				"sync":     syncMode,
+			},
+		}, "passage create")
+		if err != nil {
+			return nil, err
+		}
+		if submitted {
+			return nil, approvalRequiredError(decision, "变更已提交审批，通过后生效")
+		}
 	}
 
 	// Create knowledge record
@@ -1096,6 +1211,39 @@ func (s *knowledgeService) UpdateManualKnowledge(ctx context.Context,
 		return nil, err
 	}
 	tenantID := existing.TenantID
+
+	// Content approval: stage the content edit; the original stays live until
+	// a reviewer approves.
+	{
+		base := existing.UpdatedAt
+		beforeContent := ""
+		if meta, err := existing.ManualMetadata(); err == nil && meta != nil {
+			beforeContent = meta.Content
+		}
+		decision, submitted, err := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), &types.ApprovalMutationCommand{
+			KB:                kb,
+			Operation:         types.ApprovalOpUpdateManual,
+			TargetKnowledgeID: existing.ID,
+			TargetTitle:       existing.Title,
+			FolderPath:        existing.FolderPath,
+			Payload: types.ApprovalUpdateManualPayload{
+				Title:   &safeTitle,
+				Content: &cleanContent,
+				Status:  &status,
+			},
+			BeforeSnapshot: map[string]any{
+				"title":   existing.Title,
+				"content": beforeContent,
+			},
+			BaseUpdatedAt: &base,
+		}, "manual update")
+		if err != nil {
+			return nil, err
+		}
+		if submitted {
+			return nil, approvalRequiredError(decision, "变更已提交审批，通过后生效")
+		}
+	}
 
 	var version int
 	if meta, err := existing.ManualMetadata(); err == nil && meta != nil {

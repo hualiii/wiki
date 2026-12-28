@@ -17,6 +17,17 @@ export type { EnqueueUploadsInput } from './uploadTasksCore'
 export const useUploadTasksStore = defineStore('uploadTasks', () => {
   const auth = useAuthStore()
 
+  // 同一批次复用同一令牌；惰性生成一次挂在 batch 对象上。
+  const approvalBatchToken = (batch: { id: string } & Record<string, any>): string => {
+    if (!batch.__approvalToken) {
+      batch.__approvalToken =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${batch.id}-${Date.now()}`
+    }
+    return batch.__approvalToken
+  }
+
   return createUploadTasks({
     upload: (batch, payload, onProgress, signal) => uploadKnowledgeFile(
       batch.kbId,
@@ -25,6 +36,8 @@ export const useUploadTasksStore = defineStore('uploadTasks', () => {
         fileName: payload.fileName,
         tag_ids: batch.tagIds,
         process_config: batch.processConfig,
+        // 同一批次（文件夹/多选）共用一个令牌：后端把整批合并为一条审批。
+        approval_batch: approvalBatchToken(batch),
       },
       (event: { loaded?: number; total?: number; progress?: number }) => {
         onProgress(event.progress ?? (event.total ? (event.loaded ?? 0) / event.total : 0))

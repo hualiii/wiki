@@ -290,6 +290,7 @@ export default {
     upload: '파일 업로드'
   },
   common: {
+    search: '검색',
     add: '추가',
     me: '나',
     confirm: '확인',
@@ -640,6 +641,7 @@ export default {
     knowledgeBase: '지식베이스',
     agents: '에이전트',
     automations: '자동화',
+    approvals: '승인 센터',
     artifacts: '산출물',
     organizations: '공유 공간',
     newChat: '새 대화',

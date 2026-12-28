@@ -382,6 +382,7 @@ export function getKnowledgeBaseById(id: string, options?: { agent_id?: string; 
 export function updateKnowledgeBase(id: string, data: {
   name: string;
   description?: string;
+  approval_enabled?: boolean;
   config?: {
     chunking_config?: any;
     image_processing_config?: ImageProcessingConfig;

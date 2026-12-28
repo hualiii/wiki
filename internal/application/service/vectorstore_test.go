@@ -847,6 +847,7 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (
     profile_config TEXT,
     generated_profile TEXT,
     id VARCHAR(36) PRIMARY KEY,
+    approval_enabled BOOLEAN NOT NULL DEFAULT 0,
     name VARCHAR(255) NOT NULL,
     description TEXT,
     tenant_id INTEGER NOT NULL,

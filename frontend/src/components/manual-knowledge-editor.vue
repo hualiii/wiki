@@ -876,6 +876,14 @@ const handleSave = async (targetStatus: ManualStatus) => {
       kbId = form.kbId
     }
 
+    // Content approval: the draft/publish became a review request. Nothing
+    // was created yet; close the editor without marking a live document.
+    if (response?.data?.approval_required === true) {
+      MessagePlugin.success(t('approvalCenter.submittedToast'));
+      markPristine();
+      uiStore.closeManualEditor();
+      return;
+    }
     if (response?.success) {
       MessagePlugin.success(
         targetStatus === 'draft'

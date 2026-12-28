@@ -49,6 +49,44 @@ func (s *knowledgeService) UpsertFAQEntries(ctx context.Context,
 		return "", err
 	}
 
+	// Content approval: stage the whole import as one request. Small imports
+	// inline the entries JSON; large ones spill to storage like the import
+	// worker does.
+	if !payload.DryRun {
+		entriesJSON, encErr := json.Marshal(payload.Entries)
+		if encErr != nil {
+			return "", werrors.NewBadRequestError("FAQ 条目无法序列化")
+		}
+		cmd := &types.ApprovalMutationCommand{
+			KB:        kb,
+			Operation: types.ApprovalOpFAQImport,
+			Payload: types.ApprovalFAQImportPayload{
+				EntryCount: len(payload.Entries),
+			},
+		}
+		if len(entriesJSON) <= faqImportInlineApprovalLimit {
+			approvalPayload := cmd.Payload.(types.ApprovalFAQImportPayload)
+			approvalPayload.InlineEntries = string(entriesJSON)
+			cmd.Payload = approvalPayload
+		} else {
+			approvalPayload := cmd.Payload.(types.ApprovalFAQImportPayload)
+			key, keyErr := s.fileSvc.SaveBytes(ctx, entriesJSON, kb.TenantID,
+				fmt.Sprintf("faq_import_approval_%s.json", secutils.GenerateTaskID("faq", kb.TenantID, kbID)), false)
+			if keyErr != nil {
+				return "", werrors.NewInternalServerError("暂存 FAQ 导入内容失败")
+			}
+			approvalPayload.StorageKey = key
+			cmd.Payload = approvalPayload
+		}
+		decision, submitted, gateErr := submitApprovalOrExecuteLogged(ctx, s.approvalGateOrNil(), cmd, "faq import")
+		if gateErr != nil {
+			return "", gateErr
+		}
+		if submitted {
+			return "", approvalRequiredError(decision, "FAQ 导入已提交审批，通过后执行")
+		}
+	}
+
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 
 	// 使用传入的TaskID，如果没传则生成增强的TaskID。
@@ -3164,3 +3202,7 @@ func (s *knowledgeService) UpdateLastFAQImportResultDisplayStatus(ctx context.Co
 
 	return nil
 }
+
+// faqImportInlineApprovalLimit caps the entries JSON kept inside the approval
+// payload; larger imports spill to storage.
+const faqImportInlineApprovalLimit = 512 * 1024

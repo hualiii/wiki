@@ -66,6 +66,7 @@ func (s *stubKnowledgeBaseService) UpdateKnowledgeBase(
 	string,
 	*types.KnowledgeBaseConfig,
 	*types.VLMConfig,
+	*bool,
 ) (*types.KnowledgeBase, error) {
 	return nil, nil
 }

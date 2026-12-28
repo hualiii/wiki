@@ -346,6 +346,10 @@ func (s *WikiLintService) RunLint(ctx context.Context, kbID string) (*WikiLintRe
 
 // AutoFix attempts to automatically fix fixable issues
 func (s *WikiLintService) AutoFix(ctx context.Context, kbID string) (int, error) {
+	// Lint autofix is model-driven repair of generated wiki content, treated
+	// like summary/index maintenance (not user-authored content): it bypasses
+	// the approval gate and is disclosed as such.
+	ctx = types.WithSystemWriter(ctx)
 	report, err := s.RunLint(ctx, kbID)
 	if err != nil {
 		return 0, err

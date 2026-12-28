@@ -111,6 +111,10 @@ type User struct {
 	ID string `json:"id"         gorm:"type:varchar(36);primaryKey"`
 	// Username of the user
 	Username string `json:"username"   gorm:"type:varchar(100);uniqueIndex;not null"`
+	// DingTalkStaffID is the enterprise-internal DingTalk userid (staffId),
+	// persisted when the user logs in through the DingTalk app. Used by the
+	// approval notifier to push 1:1 robot messages.
+	DingTalkStaffID string `json:"-" gorm:"column:dingtalk_staff_id;type:varchar(64);index"`
 	// Email address of the user
 	Email string `json:"email"      gorm:"type:varchar(255);uniqueIndex;not null"`
 	// Hashed password of the user

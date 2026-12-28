@@ -830,6 +830,8 @@ type UpdateKnowledgeBaseRequest struct {
 	// Optional: nil means "no change", mirroring how CreateKnowledgeBase
 	// accepts a top-level vlm_config.
 	VLMConfig             *types.VLMConfig `json:"vlm_config"`
+	// ApprovalEnabled toggles the content-approval gate; nil means "no change".
+	ApprovalEnabled       *bool            `json:"approval_enabled"`
 	questionModelProvided bool
 }
 
@@ -917,7 +919,7 @@ func (h *KnowledgeBaseHandler) UpdateKnowledgeBase(c *gin.Context) {
 		secutils.SanitizeForLog(id), secutils.SanitizeForLog(req.Name))
 
 	// Update the knowledge base
-	kb, err := h.service.UpdateKnowledgeBase(ctx, id, req.Name, req.Description, req.Config, req.VLMConfig)
+	kb, err := h.service.UpdateKnowledgeBase(ctx, id, req.Name, req.Description, req.Config, req.VLMConfig, req.ApprovalEnabled)
 	if err != nil {
 		// A rejected vlm_config is the caller's mistake, not a server failure.
 		if appErr, ok := apperrors.IsAppError(err); ok {
@@ -973,6 +975,9 @@ func questionModelBindingChanged(kb *types.KnowledgeBase, next *types.QuestionGe
 // PatchKnowledgeBaseRequest changes the settings it carries. A field left
 // out stays as it is, including fields inside chunking, indexing and models.
 type PatchKnowledgeBaseRequest struct {
+	// ApprovalEnabled toggles content approval; omitted = no change.
+	ApprovalEnabled *bool `json:"approval_enabled"`
+
 	// New name. Omit to keep the current one.
 	Name *string `json:"name" extensions:"x-agent"`
 	// New description. Omit to keep it; an empty string clears it.
@@ -1322,7 +1327,7 @@ func (h *KnowledgeBaseHandler) PatchKnowledgeBase(c *gin.Context) {
 			return
 		}
 	}
-	kb, err := h.service.UpdateKnowledgeBase(ctx, id, update.Name, update.Description, update.Config, update.VLM)
+	kb, err := h.service.UpdateKnowledgeBase(ctx, id, update.Name, update.Description, update.Config, update.VLM, patch.ApprovalEnabled)
 	if err != nil {
 		if appErr, ok := apperrors.IsAppError(err); ok {
 			_ = c.Error(appErr)
