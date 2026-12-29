@@ -150,7 +150,7 @@ func (p *PluginIntoChatMessage) OnEvent(ctx context.Context,
 	// e.g. "张克俭" in the question and "USB 接口" in the passages denote the
 	// same entity.
 	if p.synonymExpander != nil {
-		glossary := buildSynonymGlossary(p.synonymExpander.MatchedGroups(ctx, synonymGlossaryQueryText(chatManage)))
+		glossary := buildSynonymGlossary(p.synonymExpander.MatchedGroups(ctx, synonymTenantIDs(ctx, chatManage), synonymGlossaryQueryText(chatManage)))
 		if glossary != "" {
 			contextsBuilder.WriteString(glossary)
 			contextsBuilder.WriteString("\n")
@@ -211,7 +211,7 @@ func (p *PluginIntoChatMessage) OnEvent(ctx context.Context,
 	// to it is what actually flips the interpretation.
 	synonymNote := ""
 	if p.synonymExpander != nil {
-		synonymNote = buildSynonymNote(p.synonymExpander.MatchedGroups(ctx, synonymGlossaryQueryText(chatManage)))
+		synonymNote = buildSynonymNote(p.synonymExpander.MatchedGroups(ctx, synonymTenantIDs(ctx, chatManage), synonymGlossaryQueryText(chatManage)))
 	}
 	userContent := types.RenderPromptPlaceholders(chatManage.SummaryConfig.ContextTemplate, types.PlaceholderValues{
 		"query":    safeQuery + synonymNote,

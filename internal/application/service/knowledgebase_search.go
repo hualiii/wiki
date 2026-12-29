@@ -588,9 +588,22 @@ func (s *knowledgeBaseService) buildRetrievalParams(
 		// the query as a multi-term OR match, so appending the synonyms of
 		// matched groups widens recall without touching the vector path (the
 		// sentence embedding above stays untouched on purpose).
+		//
+		// Synonyms resolve against the KB owner's workspace, not the caller's:
+		// resolveStoreGroups buckets groupKBs by owner tenant, and for shared
+		// KBs the documents (and their terminology) live in the owner's
+		// workspace. Falls back to the caller's tenant should the owner be
+		// unknown.
 		keywordQueryText := params.QueryText
 		if s.synonymExpander != nil {
-			keywordQueryText = s.synonymExpander.ExpandQuery(ctx, params.QueryText)
+			ownerTenant := uint64(0)
+			if len(groupKBs) > 0 {
+				ownerTenant = groupKBs[0].TenantID
+			}
+			if ownerTenant == 0 {
+				ownerTenant = currentTenantID
+			}
+			keywordQueryText = s.synonymExpander.ExpandQuery(ctx, []uint64{ownerTenant}, params.QueryText)
 		}
 		retrieveParams = append(retrieveParams, types.RetrieveParams{
 			Query:                         keywordQueryText,

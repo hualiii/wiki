@@ -23,21 +23,26 @@ type SynonymService interface {
 }
 
 // SynonymQueryExpander expands a retrieval query with the synonyms of the
-// workspace the request runs in. Implementations must be cheap on cache hit
-// and must return the original text unchanged when nothing matches.
+// workspaces the searched knowledge bases belong to. Implementations must be
+// cheap on cache hit and must return the original text unchanged when nothing
+// matches.
 type SynonymQueryExpander interface {
 	// ExpandQuery appends the synonyms of every matched group to the query
 	// text for keyword-matching consumers (full-text retrieval and the rerank
 	// query, which both treat terms as an OR match). The vector path
 	// deliberately keeps the original sentence: appending terms there would
 	// blur the sentence embedding.
-	ExpandQuery(ctx context.Context, queryText string) string
+	//
+	// tenantIDs lists the workspaces whose libraries apply. Shared-KB
+	// searches must pass the KB owner's workspace — the documents were
+	// written (and the synonyms maintained) there — not the caller's.
+	ExpandQuery(ctx context.Context, tenantIDs []uint64, queryText string) string
 	// MatchedGroups returns the groups whose terms appear in the query text
-	// (empty slice when none). The chat pipeline uses it to surface the
-	// term mapping to the answering model — expansion alone widens recall,
-	// the glossary lets the model actually read the retrieved passages as
-	// being about the user's wording.
-	MatchedGroups(ctx context.Context, queryText string) []*types.SynonymGroup
+	// across the given workspaces (empty slice when none). The chat pipeline
+	// uses it to surface the term mapping to the answering model — expansion
+	// alone widens recall, the glossary lets the model actually read the
+	// retrieved passages as being about the user's wording.
+	MatchedGroups(ctx context.Context, tenantIDs []uint64, queryText string) []*types.SynonymGroup
 }
 
 // SynonymGroupRepository defines persistence operations for synonym groups.

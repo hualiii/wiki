@@ -115,7 +115,8 @@ func (s *SynonymService) DeleteGroup(ctx context.Context, tenantID uint64, id st
 // query, without running any retrieval. Backs the UI's "try it" preview.
 // matched_groups is always a JSON array (possibly empty), never null.
 func (s *SynonymService) MatchGroups(ctx context.Context, queryText string) ([]*types.SynonymGroup, string, error) {
-	groups := s.enabledGroups(ctx)
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	groups := s.enabledGroupsFor(ctx, tenantID)
 	matched := matchSynonymGroups(queryText, groups)
 	if matched == nil {
 		matched = []*types.SynonymGroup{}
@@ -139,10 +140,11 @@ func (s *SynonymService) invalidateCache(tenantID uint64) {
 
 // --- query expansion (interfaces.SynonymQueryExpander side) ---
 
-// MatchedGroups returns the groups whose terms appear in the query text
-// (empty slice when none). Shared matching semantics with ExpandQuery.
-func (s *SynonymService) MatchedGroups(ctx context.Context, queryText string) []*types.SynonymGroup {
-	groups := s.enabledGroups(ctx)
+// MatchedGroups returns the groups whose terms appear in the query text across
+// the given workspaces (empty slice when none). Shared matching semantics with
+// ExpandQuery.
+func (s *SynonymService) MatchedGroups(ctx context.Context, tenantIDs []uint64, queryText string) []*types.SynonymGroup {
+	groups := s.groupsForTenants(ctx, tenantIDs)
 	matched := matchSynonymGroups(strings.TrimSpace(queryText), groups)
 	if matched == nil {
 		matched = []*types.SynonymGroup{}
@@ -157,15 +159,20 @@ func (s *SynonymService) MatchedGroups(ctx context.Context, queryText string) []
 // multi-character Chinese jargon robust when jieba splits it differently.
 // No match returns the original text unchanged.
 //
+// tenantIDs lists the workspaces whose libraries apply: the owner workspace
+// of the knowledge bases being searched (shared KBs keep their owner's
+// library, not the caller's), plus the caller's own for chat searches that
+// mix both.
+//
 // The vector path deliberately keeps the original sentence — callers must not
 // feed the expanded text to the embedding model, appending terms there would
 // blur the sentence embedding.
-func (s *SynonymService) ExpandQuery(ctx context.Context, queryText string) string {
+func (s *SynonymService) ExpandQuery(ctx context.Context, tenantIDs []uint64, queryText string) string {
 	queryText = strings.TrimSpace(queryText)
-	if queryText == "" {
+	if queryText == "" || len(tenantIDs) == 0 {
 		return queryText
 	}
-	groups := s.enabledGroups(ctx)
+	groups := s.groupsForTenants(ctx, tenantIDs)
 	if len(groups) == 0 {
 		return queryText
 	}
@@ -175,16 +182,39 @@ func (s *SynonymService) ExpandQuery(ctx context.Context, queryText string) stri
 	}
 	expanded := expandWithGroups(queryText, matched)
 	if expanded != queryText {
-		logger.Debugf(ctx, "Synonym expansion matched %d group(s), keyword query expanded", len(matched))
+		logger.Debugf(ctx, "Synonym expansion matched %d group(s) across %d workspace(s), keyword query expanded", len(matched), len(tenantIDs))
 	}
 	return expanded
 }
 
-// enabledGroups returns the enabled groups of the workspace behind a read
+// groupsForTenants unions the enabled groups of each workspace, deduped by
+// group ID. A chat search may span the caller's own KBs and shared KBs from
+// another workspace, so both libraries apply to the same query.
+func (s *SynonymService) groupsForTenants(ctx context.Context, tenantIDs []uint64) []*types.SynonymGroup {
+	if len(tenantIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(tenantIDs))
+	var out []*types.SynonymGroup
+	for _, tenantID := range tenantIDs {
+		if tenantID == 0 {
+			continue
+		}
+		for _, group := range s.enabledGroupsFor(ctx, tenantID) {
+			if _, dup := seen[group.ID]; dup {
+				continue
+			}
+			seen[group.ID] = struct{}{}
+			out = append(out, group)
+		}
+	}
+	return out
+}
+
+// enabledGroupsFor returns the enabled groups of one workspace behind a read
 // lock, refreshing the per-tenant cache when it is stale.
-func (s *SynonymService) enabledGroups(ctx context.Context) []*types.SynonymGroup {
-	tenantID, ok := types.TenantIDFromContext(ctx)
-	if !ok || tenantID == 0 {
+func (s *SynonymService) enabledGroupsFor(ctx context.Context, tenantID uint64) []*types.SynonymGroup {
+	if tenantID == 0 {
 		return nil
 	}
 

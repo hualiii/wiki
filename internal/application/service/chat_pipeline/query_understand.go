@@ -581,7 +581,7 @@ func (p *PluginQueryUnderstand) synonymInstruction(ctx context.Context, chatMana
 	if p.synonymExpander == nil {
 		return ""
 	}
-	groups := p.synonymExpander.MatchedGroups(ctx, chatManage.Query)
+	groups := p.synonymExpander.MatchedGroups(ctx, synonymTenantIDs(ctx, chatManage), chatManage.Query)
 	if len(groups) == 0 {
 		return ""
 	}

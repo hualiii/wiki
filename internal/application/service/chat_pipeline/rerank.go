@@ -141,10 +141,12 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	// Rerank against the synonym-expanded query so candidates written in an
 	// alternate term of a matched group score competitively. The expansion is
 	// local to this call: chatManage.RewriteQuery stays the user-facing
-	// rewritten query for diagnostics and every downstream stage.
+	// rewritten query for diagnostics and every downstream stage. Synonyms
+	// come from the caller's workspace plus every search target's owner
+	// workspace (shared KBs keep their owner's library).
 	rerankQuery := chatManage.RewriteQuery
 	if p.synonymExpander != nil {
-		rerankQuery = p.synonymExpander.ExpandQuery(ctx, chatManage.RewriteQuery)
+		rerankQuery = p.synonymExpander.ExpandQuery(ctx, synonymTenantIDs(ctx, chatManage), chatManage.RewriteQuery)
 	}
 	res := reranking.Rerank(ctx, rerankModel, rerankQuery, chatManage.SearchResult, opts)
 	*diag = res.Diagnostics

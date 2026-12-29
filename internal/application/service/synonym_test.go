@@ -15,6 +15,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+var synonymTenants7 = []uint64{7}
+
 func synonymTestContext(t *testing.T, tenantID uint64) context.Context {
 	t.Helper()
 	return context.WithValue(t.Context(), types.TenantIDContextKey, tenantID)
@@ -99,34 +101,34 @@ func TestSynonymExpansionFollowsCRUD(t *testing.T) {
 	svc, _ := newSynonymTestService(t)
 	ctx := synonymTestContext(t, 7)
 
-	require.Equal(t, "赵工的职责", svc.ExpandQuery(ctx, "赵工的职责"))
+	require.Equal(t, "赵工的职责", svc.ExpandQuery(ctx, synonymTenants7, "赵工的职责"))
 
 	created, err := svc.CreateGroup(ctx, &types.SynonymGroup{
 		Terms: types.SynonymTerms{"赵工", "赵纪民", "老板"},
 	})
 	require.NoError(t, err)
 
-	expanded := svc.ExpandQuery(ctx, "赵工的职责")
+	expanded := svc.ExpandQuery(ctx, synonymTenants7, "赵工的职责")
 	require.Contains(t, expanded, "赵纪民")
 	require.Contains(t, expanded, "老板")
 
 	// Disabling the group stops the expansion right away.
 	_, err = svc.UpdateGroup(ctx, 7, created.ID, nil, nil, boolPtr(false))
 	require.NoError(t, err)
-	require.Equal(t, "赵工的职责", svc.ExpandQuery(ctx, "赵工的职责"))
+	require.Equal(t, "赵工的职责", svc.ExpandQuery(ctx, synonymTenants7, "赵工的职责"))
 
 	// Re-enabling and deleting behave symmetrically.
 	_, err = svc.UpdateGroup(ctx, 7, created.ID, nil, nil, boolPtr(true))
 	require.NoError(t, err)
-	require.Contains(t, svc.ExpandQuery(ctx, "赵工的职责"), "赵纪民")
+	require.Contains(t, svc.ExpandQuery(ctx, synonymTenants7, "赵工的职责"), "赵纪民")
 	require.NoError(t, svc.DeleteGroup(ctx, 7, created.ID))
-	require.Equal(t, "赵工的职责", svc.ExpandQuery(ctx, "赵工的职责"))
+	require.Equal(t, "赵工的职责", svc.ExpandQuery(ctx, synonymTenants7, "赵工的职责"))
 }
 
 func TestExpandQueryMatchingSemantics(t *testing.T) {
 	svc, _ := newSynonymTestService(t)
 	ctx := synonymTestContext(t, 7)
-	expand := func(query string) string { return svc.ExpandQuery(ctx, query) }
+	expand := func(query string) string { return svc.ExpandQuery(ctx, synonymTenants7, query) }
 
 	_, err := svc.CreateGroup(ctx, &types.SynonymGroup{
 		Terms: types.SynonymTerms{"赵工", "赵纪民", "老板"},
