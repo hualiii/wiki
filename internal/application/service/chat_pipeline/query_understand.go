@@ -21,6 +21,10 @@ type PluginQueryUnderstand struct {
 	messageService interfaces.MessageService
 	memoryService  interfaces.MemoryService
 	config         *config.Config
+	// synonymExpander feeds matched tenant synonym groups into the rewrite
+	// prompt, so the rewriter can normalize the user's variant to the
+	// doc-side wording. Nil keeps the prompt untouched.
+	synonymExpander interfaces.SynonymQueryExpander
 }
 
 var rewriteImageSepPattern = regexp.MustCompile(`(?s)^(.*?)\s*\n?---\n(.*)$`)
@@ -37,12 +41,14 @@ func NewPluginQueryUnderstand(eventManager *EventManager,
 	modelService interfaces.ModelService, messageService interfaces.MessageService,
 	memoryService interfaces.MemoryService,
 	config *config.Config,
+	synonymExpander interfaces.SynonymQueryExpander,
 ) *PluginQueryUnderstand {
 	res := &PluginQueryUnderstand{
-		modelService:   modelService,
-		messageService: messageService,
-		memoryService:  memoryService,
-		config:         config,
+		modelService:    modelService,
+		messageService:  messageService,
+		memoryService:   memoryService,
+		config:          config,
+		synonymExpander: synonymExpander,
 	}
 	eventManager.Register(res)
 	return res
@@ -317,6 +323,11 @@ func (p *PluginQueryUnderstand) buildPrompts(
 		queryContent += "\n<no_document_attached />"
 	}
 	queryContent += p.memoryBackground(ctx, chatManage)
+	// Synonym groups matched by the raw query go to the rewriter: expansion
+	// at retrieval time cannot fix the wording itself, so this is the only
+	// stage that can normalize "张克俭" into the doc-side "USB 接口" before
+	// the embedding and keyword paths run.
+	queryContent += p.synonymInstruction(ctx, chatManage)
 
 	vals := types.PlaceholderValues{
 		"conversation": conversationText,
@@ -561,4 +572,28 @@ func formatConversationHistory(historyList []*types.History) string {
 		builder.WriteString("\n------END------\n")
 	}
 	return builder.String()
+}
+
+// synonymInstruction renders the synonym groups matched by the raw query as
+// rewrite guidance. Advisory: when nothing matches (or the expander is
+// absent) it returns "" and the rewrite prompt is byte-for-byte unchanged.
+func (p *PluginQueryUnderstand) synonymInstruction(ctx context.Context, chatManage *types.ChatManage) string {
+	if p.synonymExpander == nil {
+		return ""
+	}
+	groups := p.synonymExpander.MatchedGroups(ctx, chatManage.Query)
+	if len(groups) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n<synonym_glossary>\n")
+	for _, group := range groups {
+		b.WriteString("- ")
+		b.WriteString(strings.Join(group.Terms, " = "))
+		b.WriteString("\n")
+	}
+	b.WriteString("Equivalent terms for the same entity（同义词对照，各说法指同一实体）. If the query uses one of them, the rewritten query must also carry the other equivalent terms of that group.\n")
+	b.WriteString("（若问题使用了上述某说法，改写后的查询必须同时包含该组其他等价说法。）Output format stays exactly as instructed: a single JSON object, nothing else.（输出格式不变：只输出一个 JSON 对象）\n")
+	b.WriteString("</synonym_glossary>")
+	return b.String()
 }

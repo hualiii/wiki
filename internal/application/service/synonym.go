@@ -139,6 +139,17 @@ func (s *SynonymService) invalidateCache(tenantID uint64) {
 
 // --- query expansion (interfaces.SynonymQueryExpander side) ---
 
+// MatchedGroups returns the groups whose terms appear in the query text
+// (empty slice when none). Shared matching semantics with ExpandQuery.
+func (s *SynonymService) MatchedGroups(ctx context.Context, queryText string) []*types.SynonymGroup {
+	groups := s.enabledGroups(ctx)
+	matched := matchSynonymGroups(strings.TrimSpace(queryText), groups)
+	if matched == nil {
+		matched = []*types.SynonymGroup{}
+	}
+	return matched
+}
+
 // ExpandQuery appends the synonyms of every matched group to the query
 // text used by keyword-matching consumers (full-text retrieval and the rerank
 // query). Matching runs on jieba tokens (exact, case-insensitive) plus

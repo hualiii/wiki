@@ -20,13 +20,19 @@ type PluginIntoChatMessage struct {
 	// kbService reads retrieved images for a vision chat model. Nil leaves
 	// the model with their captions.
 	kbService interfaces.KnowledgeBaseService
+	// synonymExpander surfaces the synonym groups matched by the query as a
+	// glossary block in the rendered context, so the answering model can read
+	// passages written in an alternate term as being about the user's
+	// wording. Nil disables the glossary.
+	synonymExpander interfaces.SynonymQueryExpander
 }
 
 // NewPluginIntoChatMessage creates and registers a new PluginIntoChatMessage instance
 func NewPluginIntoChatMessage(
 	eventManager *EventManager, messageService interfaces.MessageService, kbService interfaces.KnowledgeBaseService,
+	synonymExpander interfaces.SynonymQueryExpander,
 ) *PluginIntoChatMessage {
-	res := &PluginIntoChatMessage{messageService: messageService, kbService: kbService}
+	res := &PluginIntoChatMessage{messageService: messageService, kbService: kbService, synonymExpander: synonymExpander}
 	eventManager.Register(res)
 	return res
 }
@@ -138,6 +144,19 @@ func (p *PluginIntoChatMessage) OnEvent(ctx context.Context,
 	// assigned later, in prepareMessagesWithModelContext.
 	var contextOrder []*types.SearchResult
 
+	// Synonym glossary: the query hit tenant synonym groups, so the retrieved
+	// passages may use a different term than the user's wording. Surface the
+	// mapping explicitly — query expansion alone cannot tell the model that
+	// e.g. "张克俭" in the question and "USB 接口" in the passages denote the
+	// same entity.
+	if p.synonymExpander != nil {
+		glossary := buildSynonymGlossary(p.synonymExpander.MatchedGroups(ctx, synonymGlossaryQueryText(chatManage)))
+		if glossary != "" {
+			contextsBuilder.WriteString(glossary)
+			contextsBuilder.WriteString("\n")
+		}
+	}
+
 	// Collect unique document metadata (title + description), once per knowledge
 	allResults := chatManage.MergeResult
 	if chatManage.FAQPriorityEnabled && len(faqResults) > 0 {
@@ -186,8 +205,16 @@ func (p *PluginIntoChatMessage) OnEvent(ctx context.Context,
 	chatManage.RenderedContexts = contextsBuilder.String()
 
 	// Replace placeholders in context template
+	// Synonym note sits right next to the question: the glossary block inside
+	// the reference materials widens recall, but literal-minded models read
+	// the question first — an explicit "你问的 X 就是资料里的 Y" line adjacent
+	// to it is what actually flips the interpretation.
+	synonymNote := ""
+	if p.synonymExpander != nil {
+		synonymNote = buildSynonymNote(p.synonymExpander.MatchedGroups(ctx, synonymGlossaryQueryText(chatManage)))
+	}
 	userContent := types.RenderPromptPlaceholders(chatManage.SummaryConfig.ContextTemplate, types.PlaceholderValues{
-		"query":    safeQuery,
+		"query":    safeQuery + synonymNote,
 		"contexts": chatManage.RenderedContexts,
 		"language": chatManage.Language,
 	})
@@ -402,4 +429,53 @@ func appendImageChunkLinks(content, imageInfo string) string {
 // enrichContentWithImageInfo delegates to the shared searchutil implementation.
 func enrichContentWithImageInfo(_ context.Context, content string, imageInfoJSON string) string {
 	return searchutil.EnrichContentWithImageInfoForChat(content, imageInfoJSON)
+}
+
+// synonymGlossaryQueryText picks the text the glossary matching runs on. The
+// rewritten query usually carries the user's wording; the raw query is the
+// fallback when rewriting is disabled or produced nothing.
+func synonymGlossaryQueryText(chatManage *types.ChatManage) string {
+	if rewrite := strings.TrimSpace(chatManage.RewriteQuery); rewrite != "" {
+		return rewrite
+	}
+	return chatManage.Query
+}
+
+// buildSynonymGlossary renders the matched synonym groups as a glossary block
+// prepended to the retrieval context, telling the answering model which
+// alternate terms in the passages correspond to the user's wording. Empty
+// when no group matched.
+func buildSynonymGlossary(groups []*types.SynonymGroup) string {
+	if len(groups) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<synonym-glossary>\n")
+	b.WriteString("The terms in each line below are equivalent — they denote the same entity, so treat the user's wording and the passages' wording as interchangeable.（同义词对照：每行各说法互为等价，指同一实体）\n")
+	for _, group := range groups {
+		b.WriteString("- ")
+		b.WriteString(strings.Join(group.Terms, " = "))
+		b.WriteString("\n")
+	}
+	b.WriteString("</synonym-glossary>")
+	return b.String()
+}
+
+// buildSynonymNote renders the matched synonym groups as a short note appended
+// right after the question in the rendered prompt, telling the model to read
+// the user's wording as its documented equivalents. Empty when nothing matched.
+func buildSynonymNote(groups []*types.SynonymGroup) string {
+	if len(groups) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n(Term note / 术语对照提示: ")
+	for i, group := range groups {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString("「" + strings.Join(group.Terms, "」=「") + "」")
+	}
+	b.WriteString(" — these terms denote the same entity. 各说法指同一实体：若资料中出现其中任一说法，即指用户问题中的同一事物，请按等价说法理解并作答。)")
+	return b.String()
 }

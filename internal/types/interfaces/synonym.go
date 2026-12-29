@@ -32,6 +32,12 @@ type SynonymQueryExpander interface {
 	// deliberately keeps the original sentence: appending terms there would
 	// blur the sentence embedding.
 	ExpandQuery(ctx context.Context, queryText string) string
+	// MatchedGroups returns the groups whose terms appear in the query text
+	// (empty slice when none). The chat pipeline uses it to surface the
+	// term mapping to the answering model — expansion alone widens recall,
+	// the glossary lets the model actually read the retrieved passages as
+	// being about the user's wording.
+	MatchedGroups(ctx context.Context, queryText string) []*types.SynonymGroup
 }
 
 // SynonymGroupRepository defines persistence operations for synonym groups.
