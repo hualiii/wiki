@@ -646,6 +646,7 @@ export default {
     organizations: 'Общие пространства',
     newChat: 'Новый диалог',
     settings: 'Настройки системы',
+    synonymLibrary: 'Пользовательские синонимы',
     logout: 'Выход',
     clearMessages: 'Очистить сообщения',
     clearMessagesSuccess: 'Сообщения очищены',

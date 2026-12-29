@@ -37,6 +37,8 @@ export const useMenuStore = defineStore('menuStore', () => {
     { title: '', titleKey: 'menu.automations', icon: 'automation', path: 'automations' },
     { title: '', titleKey: 'menu.approvals', icon: 'approval', path: 'approvals' },
     { title: '', titleKey: 'toolbox.title', icon: 'toolbox', path: 'toolbox' },
+    // 自定义同义词库：空间级全局配置，检索时做查询扩展
+    { title: '', titleKey: 'menu.synonymLibrary', icon: 'synonym', path: 'synonyms' },
     { title: '', titleKey: 'menu.organizations', icon: 'organization', path: 'organizations', requiredCapability: 'organizations' },
     { title: '', titleKey: 'menu.settings', icon: 'setting', path: 'settings' },
     { title: '', titleKey: 'menu.logout', icon: 'logout', path: 'logout' }

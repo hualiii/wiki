@@ -351,6 +351,13 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewStorageBackendRepository))
 	must(container.Provide(repository.NewResourceRepository))
 	must(container.Provide(repository.NewTemporaryDocumentRepository))
+	// Synonym groups: one singleton backs both the CRUD service and the
+	// retrieval-side query expander, so CRUD writes invalidate the shared
+	// expansion cache directly.
+	must(container.Provide(repository.NewSynonymGroupRepository))
+	must(container.Provide(service.NewSynonymService))
+	must(container.Provide(func(s *service.SynonymService) interfaces.SynonymService { return s }))
+	must(container.Provide(func(s *service.SynonymService) interfaces.SynonymQueryExpander { return s }))
 	must(container.Provide(service.NewResourceCatalogWithStorage))
 	// TenantStoreOwnership adapter used by the retriever factory functions
 	// to verify that a resolved VectorStore belongs to the caller's tenant.
@@ -815,6 +822,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewDataSourceCredentialsHandler))
 	must(container.Provide(handler.NewWebSearchHandler))
 	must(container.Provide(handler.NewWebSearchProviderHandler))
+	must(container.Provide(handler.NewSynonymHandler))
 	must(container.Provide(handler.NewVectorStoreHandler))
 	must(container.Provide(handler.NewStorageBackendHandler))
 	must(container.Provide(handler.NewCustomAgentHandler))

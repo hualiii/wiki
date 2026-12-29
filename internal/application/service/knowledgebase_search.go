@@ -584,8 +584,16 @@ func (s *knowledgeBaseService) buildRetrievalParams(
 	if retrieveEngine.SupportRetriever(types.KeywordsRetrieverType) && !params.DisableKeywordsMatch &&
 		len(docKeywordKBIDs) > 0 {
 		logger.Info(ctx, "Keyword retrieval supported, preparing keyword retrieval parameters")
+		// Keyword path runs the tenant synonym expansion: every engine treats
+		// the query as a multi-term OR match, so appending the synonyms of
+		// matched groups widens recall without touching the vector path (the
+		// sentence embedding above stays untouched on purpose).
+		keywordQueryText := params.QueryText
+		if s.synonymExpander != nil {
+			keywordQueryText = s.synonymExpander.ExpandQuery(ctx, params.QueryText)
+		}
 		retrieveParams = append(retrieveParams, types.RetrieveParams{
-			Query:                         params.QueryText,
+			Query:                         keywordQueryText,
 			KnowledgeBaseIDs:              docKeywordKBIDs,
 			TopK:                          matchCount,
 			Threshold:                     params.KeywordThreshold,

@@ -67,6 +67,9 @@ type knowledgeBaseService struct {
 	audit           interfaces.AuditLogService
 	resourceCatalog interfaces.ResourceCatalog
 	wikiRepo        interfaces.WikiPageRepository
+	// synonymExpander expands keyword-path queries with tenant synonym
+	// groups; nil-safe (no expansion) when the container does not provide it.
+	synonymExpander interfaces.SynonymQueryExpander
 }
 
 // NewKnowledgeBaseService creates a new knowledge base service
@@ -91,6 +94,7 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 	audit interfaces.AuditLogService,
 	resourceCatalog interfaces.ResourceCatalog,
 	wikiRepo interfaces.WikiPageRepository,
+	synonymExpander interfaces.SynonymQueryExpander,
 ) interfaces.KnowledgeBaseService {
 	return &knowledgeBaseService{
 		repo:            repo,
@@ -114,6 +118,7 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 		audit:           audit,
 		resourceCatalog: resourceCatalog,
 		wikiRepo:        wikiRepo,
+		synonymExpander: synonymExpander,
 	}
 }
 

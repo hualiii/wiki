@@ -55,6 +55,7 @@ export default {
     organizations: '共有スペース',
     newChat: '新しいチャット',
     settings: 'システム設定',
+    synonymLibrary: 'カスタム同義語',
     logout: 'ログアウト',
     clearMessages: 'メッセージをクリア',
     clearMessagesSuccess: 'メッセージをクリアしました',

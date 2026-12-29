@@ -122,6 +122,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   chatHistorySettings: 'settings',
   retrievalSettings: 'settings',
   graphSettings: 'settings',
+  synonymLibrary: 'settings',
 
   // system administration, queues & document progress
   system: 'system',

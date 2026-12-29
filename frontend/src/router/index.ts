@@ -145,6 +145,12 @@ const router = createRouter({
           meta: { requiresInit: true, requiresAuth: true }
         },
         {
+          path: "synonyms",
+          name: "synonymLibrary",
+          component: () => import("../views/synonyms/SynonymLibrary.vue"),
+          meta: { requiresInit: true, requiresAuth: true }
+        },
+        {
           path: "automations/:automationId?",
           name: "automationList",
           component: () => import("../views/automation/AutomationList.vue"),

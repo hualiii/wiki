@@ -646,6 +646,7 @@ export default {
     organizations: '共享空間',
     newChat: '新對話',
     settings: '系統設定',
+    synonymLibrary: '自訂同義詞',
     logout: '登出',
     clearMessages: '清空訊息',
     clearMessagesSuccess: '訊息已清空',

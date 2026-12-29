@@ -646,6 +646,7 @@ export default {
     organizations: '공유 공간',
     newChat: '새 대화',
     settings: '시스템 설정',
+    synonymLibrary: '사용자 지정 동의어',
     logout: '로그아웃',
     clearMessages: '메시지 지우기',
     clearMessagesSuccess: '메시지가 지워졌습니다',

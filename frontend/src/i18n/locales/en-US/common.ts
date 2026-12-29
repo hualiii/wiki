@@ -55,6 +55,7 @@ export default {
     organizations: 'Shared Spaces',
     newChat: 'New Chat',
     settings: 'System Settings',
+    synonymLibrary: 'Synonyms',
     logout: 'Logout',
     clearMessages: 'Clear Messages',
     clearMessagesSuccess: 'Messages cleared',

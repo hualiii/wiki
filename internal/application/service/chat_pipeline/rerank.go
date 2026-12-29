@@ -17,15 +17,21 @@ type PluginRerank struct {
 	// kbService reads the images of image hits for a reranker that scores
 	// images. Nil scores them by their text.
 	kbService interfaces.KnowledgeBaseService
+	// synonymExpander appends tenant synonym groups to the rerank query so
+	// passages written in an alternate term are not filtered by the rerank
+	// threshold. Nil keeps the query as-is.
+	synonymExpander interfaces.SynonymQueryExpander
 }
 
 // NewPluginRerank creates a new rerank plugin instance
 func NewPluginRerank(
 	eventManager *EventManager, modelService interfaces.ModelService, kbService interfaces.KnowledgeBaseService,
+	synonymExpander interfaces.SynonymQueryExpander,
 ) *PluginRerank {
 	res := &PluginRerank{
-		modelService: modelService,
-		kbService:    kbService,
+		modelService:    modelService,
+		kbService:       kbService,
+		synonymExpander: synonymExpander,
 	}
 	eventManager.Register(res)
 	return res
@@ -132,7 +138,15 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	if chatManage.FAQPriorityEnabled {
 		opts.FAQScoreBoost = chatManage.FAQScoreBoost
 	}
-	res := reranking.Rerank(ctx, rerankModel, chatManage.RewriteQuery, chatManage.SearchResult, opts)
+	// Rerank against the synonym-expanded query so candidates written in an
+	// alternate term of a matched group score competitively. The expansion is
+	// local to this call: chatManage.RewriteQuery stays the user-facing
+	// rewritten query for diagnostics and every downstream stage.
+	rerankQuery := chatManage.RewriteQuery
+	if p.synonymExpander != nil {
+		rerankQuery = p.synonymExpander.ExpandQuery(ctx, chatManage.RewriteQuery)
+	}
+	res := reranking.Rerank(ctx, rerankModel, rerankQuery, chatManage.SearchResult, opts)
 	*diag = res.Diagnostics
 	diag.ModelID = chatManage.RerankModelID
 
